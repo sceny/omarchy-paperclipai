@@ -26,6 +26,7 @@ run python3 test/test_process_lists.py
 run python3 test/test_pipefail_grep.py
 run python3 test/test_state.py
 run python3 test/test_notify.py
+run python3 test/test_vendored_renderer.py
 run python3 test/test_service.py
 run bash test/test_follow_develop.sh
 run python3 test/test_loaded_code.py
