@@ -90,6 +90,15 @@ export RIG_SELECT
 
 row() { printf '%s\t%s\t%s\t%s\t%s\n' "$@" >>"$TSV"; }
 
+# The toast tests run against a vendored copy of Omarchy's renderer; here,
+# where Omarchy is installed, the copy must be what it installs. No Omarchy is
+# a fail, not a skip.
+renderer=pass
+OMARCHY_REQUIRED=1 python3 test/test_vendored_renderer.py >"$OUT_DIR/vendored-renderer.log" 2>&1 || renderer=fail
+[[ $renderer == pass ]] || failed=1
+row "Toast renderer is Omarchy's" "3, text is data: the toast test reads the renderer users run" \
+  "OMARCHY_REQUIRED=1 python3 test/test_vendored_renderer.py" "$renderer" "vendored-renderer.log"
+
 state="$work/state"
 snooze="$state/omarchy/paperclipai/snooze.json"
 mkdir -p "$(dirname "$snooze")"
