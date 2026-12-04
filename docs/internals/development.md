@@ -57,8 +57,8 @@ record. So a full `dev/regression` started by an agent runs as a transient
 systemd user unit, outside that cgroup, and systemd writes `exit.txt` however
 the run ends.
 
-This shape and nothing else (the owner's decision; any other command in a
-hand-made unit needs a new one): `systemd-run --user --collect`, slice
+This shape and nothing else (any other command in a hand-made unit needs the
+owner's approval first): `systemd-run --user --collect`, slice
 `sandbox.slice`, unit `plugin-regression-<sha7>`, the real `HOME`, `--out`
 under `~/.local/state/<task>/regression-<sha7>/`. No `enable`, no unit file on
 disk, no change to the slice or to the Paperclip service. Run it from a
