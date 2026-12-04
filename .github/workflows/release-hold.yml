@@ -9,7 +9,7 @@ name: release-hold
 
 on:
   pull_request_target:
-    branches: [develop]
+    branches: [develop, release-hold-proof]
     types: [opened, synchronize, reopened]
   merge_group:
     types: [checks_requested]
