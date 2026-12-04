@@ -406,6 +406,9 @@ It reads `dev/regression.json` at that commit: the checks script
 script), the marketplace check, which runs here, and the rows the owner judges.
 It runs `dev/sandbox run` with those steps and writes the record from what they
 measured. Exit 0 is PASS, 1 is FAIL, 2 is NOT PASS (rows not yet checked).
+An agent starts it as a transient systemd user unit, never as a plain or
+`setsid` background command (`docs/internals/development.md`, *A long run from
+an agent session*).
 
 The tests run, `dev/rig ci` runs its checks, and the script runs with a rig up
 and writes its rows under `$SANDBOX_OUT`, which the run brings out as data.
