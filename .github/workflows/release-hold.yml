@@ -1,0 +1,39 @@
+name: release-hold
+
+# The gate of the release hold on develop (dev/release-hold). It posts the status
+# `release-hold` on each pull request into develop and on each merge group the queue
+# builds. The gate ruleset requires that status only while the hold is set.
+# pull_request_target runs this file and dev/release-hold from develop, never from the
+# pull request, so a pull request cannot change what its own status says. A merge group
+# runs the file of its own commit; the check there is what the queue reads at landing.
+
+on:
+  pull_request_target:
+    branches: [develop]
+    types: [opened, synchronize, reopened]
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Post the release-hold status on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_HOLD: ${{ vars.RELEASE_HOLD }}
+          RELEASE_HOLD_FIX: ${{ vars.RELEASE_HOLD_FIX }}
+          SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          PR_OR_REF: ${{ github.event.pull_request.number || github.event.merge_group.head_ref }}
+        run: dev/release-hold post "$SHA" "$PR_OR_REF"
