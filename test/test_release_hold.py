@@ -218,13 +218,12 @@ def main():
             workdir, ["fix", "160"], enforcement="active", merge=False, polls="4", stray=(3, 162)
         )
         check(
-            "fix enforces again, dequeues a pull request that enters mid-wait, and stops",
+            "fix enforces again, dequeues a pull request that enters mid-wait and the named one, and stops",
             rc != 0
             and "#162" in out
             and "merged through the fix" not in out
-            and st["log"][:4] == ["PUT enforcement=disabled", "enqueue 160", "PUT enforcement=active", "dequeue 162"]
-            and "dequeue 160" not in st["log"]
-            and st["queue"] == [160]
+            and st["log"][:5] == ["PUT enforcement=disabled", "enqueue 160", "PUT enforcement=active", "dequeue 162", "dequeue 160"]
+            and st["queue"] == []
             and st["enforcement"] == "active",
             f"{out} {st['log']} {st['queue']}",
         )

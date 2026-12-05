@@ -210,8 +210,8 @@ dev/release-hold status      # the lock's enforcement and the merge queue
 - `fix <pr>` lifts the lock, adds that pull request to the merge queue, waits for
   it to merge, and enforces the lock again, even when the merge fails. It refuses
   while another pull request is queued. If one enters the queue during the
-  window, the script enforces the lock, removes it from the queue and stops; run
-  `fix <pr>` again. The lock is down for that window only: a push to `develop` in
+  window, the script enforces the lock, removes it and `<pr>` from the queue, and
+  stops; run `fix <pr>` again. The lock is down for that window only: a push to `develop` in
   that window lands. The fix is for the release manager to run, not for a pull
   request's author.
 - `set`, `lift` and `fix` act on the lock at once. There is no status to post and

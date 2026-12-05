@@ -94,8 +94,9 @@ fix() {
     stray=$(others "$pr" <<< "$queued")
     if [ -n "$stray" ]; then
       set_enforcement active
-      while read -r _ node; do dequeue "$node"; done <<< "$stray"
-      die "a pull request entered the merge queue during the fix: $(awk '{printf "#%s ", $1}' <<< "$stray")removed; $base is on hold again; run fix $pr again"
+      named=$(awk -v pr="$pr" '$1 == pr' <<< "$queued")
+      while read -r _ node; do dequeue "$node"; done <<< "$(printf '%s\n%s\n' "$stray" "$named" | awk 'NF')"
+      die "a pull request entered the merge queue during the fix: $(awk '{printf "#%s ", $1}' <<< "$stray")removed with #$pr; $base is on hold again; run fix $pr again"
     fi
     if [ "$(gh pr view "$pr" -R "$repo" --json state -q .state)" = MERGED ]; then break; fi
     n=$((n + 1))
