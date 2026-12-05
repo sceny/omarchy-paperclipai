@@ -188,10 +188,13 @@ in order; the detail, the checklist and the record templates are in
   or routed to their owner on the day they arrive (the plugin manager's daily
   check).
 - **The hold on `develop`** (`docs/internals/releasing.md`, *The release hold*):
-  the release manager runs `dev/release-hold set` before step 2 and
-  `dev/release-hold lift` after step 3. While it is set, the merge queue and
-  pushes refuse every update to `develop`, except the one pull request named by
-  `dev/release-hold fix <pr>`, which lands while the lock is down for that merge.
+  the release manager runs `dev/release-hold set` once the release-prepare pull
+  request is approved and green, lands it with `dev/release-hold fix <pr>`, and
+  runs `dev/release-hold lift` after step 3 or when the release is called off.
+  While it is set, the merge queue and pushes refuse every update to `develop`,
+  except the one pull request named by `fix <pr>`, which lands while the lock is
+  down for that merge. Every fix to the candidate during steps 1a to 1c goes
+  through `fix <pr>`.
 
 0. **Check the freeze.** Each open `marketplace-review` issue here points to a
    marketplace issue, and that issue says whether its review is still open:

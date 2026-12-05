@@ -196,9 +196,17 @@ dev/release-hold lift        # release: the lock is disabled
 dev/release-hold status      # the lock's enforcement and the merge queue
 ```
 
-- The release manager runs `set` before the release head is merged into `main`
-  (*Releasing* step 2) and `lift` after the release has landed and `develop` is
-  level with `main` (step 3).
+- The release manager runs `set` once the release-prepare pull request is
+  approved and green, then lands that pull request with `fix <pr>`. The candidate
+  is the head of `develop` after that merge, so no change can reach `develop`
+  between the candidate and the checks of *Releasing* steps 1a to 1c.
+- Every fix to the candidate during steps 1a to 1c lands with `fix <pr>`. Nothing
+  else merges into `develop` until the hold is lifted.
+- The release manager runs `lift` after step 3 (the release has landed and
+  `develop` is level with `main`), or when the release is called off: the owner
+  says no, or the candidate is dropped.
+- An urgent `fix-X.Y.Z` release does not touch the hold: its candidate is on
+  `main`.
 - `fix <pr>` lifts the lock, adds that pull request to the merge queue, waits for
   it to merge, and enforces the lock again, even when the merge fails. It refuses
   while another pull request is queued. The lock is down for that window only:
