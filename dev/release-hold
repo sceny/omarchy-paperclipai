@@ -13,9 +13,10 @@
 #
 # The gate is the required status `release-hold` of ruleset "release hold gate:
 # <base>". Only the workflow .github/workflows/release-hold.yml writes it, with its own
-# token, on a dispatch from the base branch. set, fix, lift and refresh dispatch that
-# workflow and wait for it. A merge group the queue makes after a dispatch is posted by
-# the next refresh. The gate's only bypass is the release workflow's deploy key, so the
+# token, on a dispatch from the base branch; GitHub dispatches only the copy on the default
+# branch. set, fix and refresh dispatch that workflow and wait for it. lift needs no
+# status: a disabled gate requires none. A merge group the queue makes after a dispatch is
+# posted by the next refresh. The gate's only bypass is the release workflow's deploy key, so the
 # release's sync of develop to main still lands while held. The base is RELEASE_HOLD_BASE
 # (develop).
 set -euo pipefail
@@ -137,7 +138,6 @@ case ${1:-} in
     var_unset RELEASE_HOLD_FIX
     var_unset RELEASE_HOLD
     set_enforcement disabled
-    dispatch
     ;;
   refresh)
     dispatch
