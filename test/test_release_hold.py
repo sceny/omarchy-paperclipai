@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "dev" / "release-hold"
 
 FAKE_GH = r'''#!/usr/bin/env python3
-import json, os, sys
+import json, os, subprocess, sys
 
 path = os.environ["RELEASE_HOLD_TEST_STATE"]
 state = json.load(open(path))
@@ -43,7 +43,13 @@ def fail(msg):
 
 if argv[:2] == ["api", "graphql"]:
     f = fields(argv)
-    if "mutation" in f["query"]:
+    if "dequeuePullRequest" in f["query"]:
+        number = int(f["id"].removeprefix("PR_"))
+        state["log"].append(f"dequeue {number}")
+        state["queue"] = [q for q in state["queue"] if q != number]
+        save()
+        print('{"data": {}}')
+    elif "mutation" in f["query"]:
         number = f["id"].removeprefix("PR_")
         if state["enforcement"] == "active":
             fail("Pull request Cannot update this protected ref.")
@@ -55,8 +61,18 @@ if argv[:2] == ["api", "graphql"]:
         save()
         print('{"data": {}}')
     else:
-        for number in state["queue"]:
-            print(number)
+        state["reads"] += 1
+        stray = state["stray"]
+        if stray and state["reads"] == stray[0]:
+            state["queue"].append(stray[1])
+        save()
+        out = json.dumps({"data": {"repository": {"mergeQueue": {"entries": {"nodes": [
+            {"pullRequest": {"number": q, "id": f"PR_{q}"}} for q in state["queue"]
+        ]}}}}})
+        if "--jq" in argv:
+            jq = argv[argv.index("--jq") + 1]
+            out = subprocess.run(["jq", "-r", jq], input=out, capture_output=True, text=True, check=True).stdout
+        print(out, end="")
     sys.exit(0)
 
 if argv[:2] == ["api", "--paginate"]:
@@ -105,7 +121,7 @@ failures = []
 cases = 0
 
 
-def run(workdir, args, exists=True, enforcement="active", queue=(), merge=True, polls="45"):
+def run(workdir, args, exists=True, enforcement="active", queue=(), merge=True, polls="180", stray=None):
     state = {
         "exists": exists,
         "enforcement": enforcement,
@@ -113,6 +129,8 @@ def run(workdir, args, exists=True, enforcement="active", queue=(), merge=True, 
         "prs": {},
         "merge": merge,
         "log": [],
+        "reads": 0,
+        "stray": stray,
     }
     state_path = Path(workdir, "state.json")
     state_path.write_text(json.dumps(state))
@@ -137,6 +155,8 @@ def main():
     with tempfile.TemporaryDirectory() as workdir:
         Path(workdir, "gh").write_text(FAKE_GH)
         Path(workdir, "gh").chmod(0o755)
+        Path(workdir, "sleep").write_text("#!/bin/sh\nexit 0\n")
+        Path(workdir, "sleep").chmod(0o755)
 
         rc, out, st = run(workdir, ["install"], exists=False, enforcement="disabled")
         check("install creates the lock", rc == 0 and st["exists"], out)
@@ -192,6 +212,21 @@ def main():
             and st["log"] == ["PUT enforcement=disabled", "enqueue 160", "PUT enforcement=active"]
             and st["enforcement"] == "active",
             f"{out} {st['log']}",
+        )
+
+        rc, out, st = run(
+            workdir, ["fix", "160"], enforcement="active", merge=False, polls="4", stray=(3, 162)
+        )
+        check(
+            "fix enforces again, dequeues a pull request that enters mid-wait, and stops",
+            rc != 0
+            and "#162" in out
+            and "merged through the fix" not in out
+            and st["log"][:4] == ["PUT enforcement=disabled", "enqueue 160", "PUT enforcement=active", "dequeue 162"]
+            and "dequeue 160" not in st["log"]
+            and st["queue"] == [160]
+            and st["enforcement"] == "active",
+            f"{out} {st['log']} {st['queue']}",
         )
 
         rc, out, st = run(workdir, ["status"], enforcement="active", queue=[7])
