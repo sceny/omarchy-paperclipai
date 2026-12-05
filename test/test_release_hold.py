@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""dev/release-hold's gate: the status it posts for a pull request or a merge group.
+"""dev/release-hold: the lock ruleset and the named fix, run against a fake `gh`.
 
-A fake `gh` on PATH records what the script asks GitHub to do, so the decision and
-the queue-ref parsing run for real without a network.
+The fake keeps the ruleset, the develop merge queue and the pull requests in a state
+file. It refuses an enqueue while the lock is enforced, as GitHub does, and records
+each change, so the script runs for real without a network.
 """
+import json
 import os
 import subprocess
 import sys
@@ -13,60 +15,192 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "dev" / "release-hold"
 
-FAKE_GH = """#!/bin/sh
-printf '%s\\n' "$*" >> "$RELEASE_HOLD_TEST_LOG"
-"""
+FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, sys
 
-QUEUE_REF = "refs/heads/gh-readonly-queue/develop/pr-160-deadbeef"
+path = os.environ["RELEASE_HOLD_TEST_STATE"]
+state = json.load(open(path))
+argv = sys.argv[1:]
 
 
-def post(held, fix, target, workdir):
-    log = Path(workdir) / "calls.log"
+def save():
+    json.dump(state, open(path, "w"))
+
+
+def fields(args):
+    out = {}
+    for i, a in enumerate(args[:-1]):
+        if a == "-f":
+            k, _, v = args[i + 1].partition("=")
+            out[k] = v
+    return out
+
+
+def fail(msg):
+    print(msg, file=sys.stderr)
+    sys.exit(1)
+
+
+if argv[:2] == ["api", "graphql"]:
+    f = fields(argv)
+    if "mutation" in f["query"]:
+        number = f["id"].removeprefix("PR_")
+        if state["enforcement"] == "active":
+            fail("Pull request Cannot update this protected ref.")
+        state["log"].append(f"enqueue {number}")
+        if state["merge"]:
+            state["prs"][number] = "MERGED"
+        else:
+            state["queue"].append(int(number))
+        save()
+        print('{"data": {}}')
+    else:
+        for number in state["queue"]:
+            print(number)
+    sys.exit(0)
+
+if argv[:2] == ["api", "--paginate"]:
+    if state["exists"]:
+        print(7)
+    sys.exit(0)
+
+if argv[:1] == ["api"] and "-X" in argv:
+    method = argv[argv.index("-X") + 1]
+    body = json.load(sys.stdin)
+    if method == "POST":
+        state["exists"] = True
+        state["log"].append("POST ruleset " + json.dumps(body, sort_keys=True))
+    else:
+        state["log"].append(f"PUT enforcement={body['enforcement']}")
+    state["enforcement"] = body["enforcement"]
+    save()
+    sys.exit(0)
+
+if argv[:1] == ["api"] and "/rulesets/" in argv[1]:
+    if "--jq" in argv:
+        print(state["enforcement"])
+    else:
+        print(json.dumps({
+            "name": "release hold lock: develop",
+            "target": "branch",
+            "enforcement": state["enforcement"],
+            "conditions": {"ref_name": {"include": ["refs/heads/develop"], "exclude": []}},
+            "rules": [{"type": "update"}],
+            "bypass_actors": [{"actor_id": None, "actor_type": "DeployKey", "bypass_mode": "always"}],
+        }))
+    sys.exit(0)
+
+if argv[:2] == ["pr", "view"]:
+    number = argv[2]
+    if argv[argv.index("--json") + 1] == "id":
+        print(f"PR_{number}")
+    else:
+        print(state["prs"].get(number, "OPEN"))
+    sys.exit(0)
+
+fail("fake gh: unexpected " + " ".join(argv))
+'''
+
+failures = []
+cases = 0
+
+
+def run(workdir, args, exists=True, enforcement="active", queue=(), merge=True, polls="45"):
+    state = {
+        "exists": exists,
+        "enforcement": enforcement,
+        "queue": list(queue),
+        "prs": {},
+        "merge": merge,
+        "log": [],
+    }
+    state_path = Path(workdir, "state.json")
+    state_path.write_text(json.dumps(state))
     env = {
         "PATH": f"{workdir}:{os.environ['PATH']}",
         "GITHUB_REPOSITORY": "sceny/omarchy-paperclipai",
-        "RELEASE_HOLD_TEST_LOG": str(log),
-        "RELEASE_HOLD": held,
-        "RELEASE_HOLD_FIX": fix,
+        "RELEASE_HOLD_TEST_STATE": str(state_path),
+        "RELEASE_HOLD_POLLS": polls,
     }
-    subprocess.run(
-        [str(SCRIPT), "post", "cafe1234", target],
-        env=env,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    lines = log.read_text().splitlines()
-    assert len(lines) == 1, lines
-    assert "repos/sceny/omarchy-paperclipai/statuses/cafe1234" in lines[0], lines[0]
-    assert "-f context=release-hold" in lines[0], lines[0]
-    return "state=success" in lines[0]
+    done = subprocess.run([str(SCRIPT), *args], env=env, capture_output=True, text=True)
+    return done.returncode, done.stdout + done.stderr, json.loads(state_path.read_text())
+
+
+def check(name, ok, detail=""):
+    global cases
+    cases += 1
+    if not ok:
+        failures.append(f"{name}: {detail}")
 
 
 def main():
-    failures = []
     with tempfile.TemporaryDirectory() as workdir:
         Path(workdir, "gh").write_text(FAKE_GH)
         Path(workdir, "gh").chmod(0o755)
-        cases = [
-            ("not held passes", ("", "", "160"), True),
-            ("held refuses", ("set", "", "160"), False),
-            ("held, the named fix passes", ("set", "160", "160"), True),
-            ("held, another pull request refused", ("set", "161", "160"), False),
-            ("held, the fix is unset refuses", ("set", "", "7"), False),
-            ("queued merge of the named fix passes", ("set", "160", QUEUE_REF), True),
-            ("queued merge of another pull request refused", ("set", "161", QUEUE_REF), False),
-            ("queued merge with no number refused", ("set", "", "refs/heads/gh-readonly-queue/develop/x"), False),
-        ]
-        for name, (held, fix, target), want in cases:
-            got = post(held, fix, target, workdir)
-            if got != want:
-                failures.append(f"{name}: expected {'success' if want else 'failure'}")
-            (Path(workdir) / "calls.log").unlink(missing_ok=True)
+
+        rc, out, st = run(workdir, ["install"], exists=False, enforcement="disabled")
+        check("install creates the lock", rc == 0 and st["exists"], out)
+        check(
+            "install creates it disabled, update rule, deploy key bypass",
+            any('"type": "update"' in l and "DeployKey" in l for l in st["log"]),
+            st["log"],
+        )
+
+        rc, out, st = run(workdir, ["install"], exists=True, enforcement="disabled")
+        check("install is idempotent", rc == 0 and "exists" in out and not st["log"], out)
+
+        rc, out, st = run(workdir, ["set"], exists=False, enforcement="disabled")
+        check("set refuses without the ruleset", rc != 0 and "run dev/release-hold install" in out, out)
+
+        rc, out, st = run(workdir, ["set"], enforcement="disabled")
+        check("set enforces the lock", rc == 0 and st["enforcement"] == "active", out)
+
+        rc, out, st = run(workdir, ["lift"], enforcement="active")
+        check("lift disables the lock", rc == 0 and st["enforcement"] == "disabled", out)
+
+        rc, out, st = run(workdir, ["fix", "160"], enforcement="disabled")
+        check(
+            "fix refuses when not held",
+            rc != 0 and "not on hold" in out and not st["log"],
+            out,
+        )
+
+        rc, out, st = run(workdir, ["fix", "160"], enforcement="active", queue=[161])
+        check(
+            "fix refuses while another pull request is queued",
+            rc != 0 and "other pull requests" in out and st["enforcement"] == "active" and not st["log"],
+            f"{out} {st['log']}",
+        )
+
+        rc, out, st = run(workdir, ["fix", "pr160"], enforcement="active")
+        check("fix refuses a non-number", rc != 0 and "usage" in out, out)
+
+        rc, out, st = run(workdir, ["fix", "160"], enforcement="active")
+        check(
+            "fix lifts, merges the named pull request, enforces again",
+            rc == 0
+            and st["log"] == ["PUT enforcement=disabled", "enqueue 160", "PUT enforcement=active"]
+            and st["enforcement"] == "active",
+            f"{out} {st['log']}",
+        )
+
+        rc, out, st = run(workdir, ["fix", "160"], enforcement="active", merge=False, polls="0")
+        check(
+            "fix enforces again when the pull request does not merge",
+            rc != 0
+            and "did not merge" in out
+            and st["log"] == ["PUT enforcement=disabled", "enqueue 160", "PUT enforcement=active"]
+            and st["enforcement"] == "active",
+            f"{out} {st['log']}",
+        )
+
+        rc, out, st = run(workdir, ["status"], enforcement="active", queue=[7])
+        check("status shows the lock and the queue", rc == 0 and "lock active" in out and "7" in out, out)
+
     if failures:
         print("\n".join(failures), file=sys.stderr)
         return 1
-    print(f"ok: {len(cases)} gate decisions")
+    print(f"ok: {cases} lock cases")
     return 0
 
 

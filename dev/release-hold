@@ -1,70 +1,37 @@
 #!/usr/bin/env bash
-# The release hold on develop. While it is set, the develop merge queue and
-# pushes refuse every pull request except one named fix.
+# The release hold on develop. While it is set, the lock ruleset refuses every update
+# to develop, so the merge queue cannot merge a pull request and no push lands. The
+# release's deploy key keeps its bypass, so the sync of develop to main still lands.
 #
-#   dev/release-hold install     create the gate ruleset (disabled); once per repository
-#   dev/release-hold set         hold: the gate is enforced
-#   dev/release-hold fix <pr>    let pull request <pr> through while held
-#   dev/release-hold lift        release: the gate is disabled
-#   dev/release-hold status      the hold, the gate, and each open pull request's status
-#   dev/release-hold post <sha> <pr|queue-ref>   the workflow's status on one commit
+#   dev/release-hold install     create the lock ruleset, disabled; once per repository
+#   dev/release-hold set         hold: the lock is enforced
+#   dev/release-hold fix <pr>    let pull request <pr> through: lift the lock, queue and
+#                                merge <pr>, then enforce the lock again
+#   dev/release-hold lift        release: the lock is disabled
+#   dev/release-hold status      the lock's enforcement and the develop merge queue
 #
-# The gate is the required status `release-hold` of ruleset "release hold gate:
-# <base>". The workflow .github/workflows/release-hold.yml posts it on every pull
-# request and merge group; set, fix and lift post it on the open ones again. The
-# gate's only bypass is the release workflow's deploy key, so the release's sync of
-# develop to main still lands while held. The base is RELEASE_HOLD_BASE (develop).
+# The base is RELEASE_HOLD_BASE (develop). fix refuses while another pull request is
+# queued, so the lock is down only for the named fix.
 set -euo pipefail
 
 base=${RELEASE_HOLD_BASE:-develop}
 repo=${GITHUB_REPOSITORY:-}
 [ -n "$repo" ] || repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
-ruleset="release hold gate: $base"
+owner=${repo%/*}
+name=${repo#*/}
+ruleset="release hold lock: $base"
 
 die() { echo "release-hold: $*" >&2; exit 1; }
 
-pr_of() {
-  case $1 in
-    *gh-readonly-queue*) sed -E 's#.*/pr-([0-9]+)-.*#\1#' <<< "$1" ;;
-    *) printf '%s\n' "$1" ;;
-  esac
-}
-
-gate_state() { # held fix pr
-  if [ -z "$1" ] || { [ -n "$2" ] && [ "$3" = "$2" ]; }; then
-    echo success
-  else
-    echo failure
-  fi
-}
-
-post_status() { # sha state
-  local description="develop is on release hold: only the named fix merges"
-  [ "$2" = success ] && description="No release hold, or the named fix"
-  gh api -X POST "repos/$repo/statuses/$1" -f state="$2" -f context=release-hold \
-    -f description="$description" >/dev/null
-  echo "release-hold: $1 $2"
-}
-
-refresh() { # held fix: post the gate on every open pull request and queued merge group
-  gh pr list -R "$repo" --base "$base" --state open --limit 200 --json number,headRefOid \
-    --jq '.[] | "\(.headRefOid) \(.number)"' |
-  while read -r sha pr; do post_status "$sha" "$(gate_state "$1" "$2" "$pr")"; done
-  gh api --paginate "repos/$repo/git/matching-refs/heads/gh-readonly-queue/$base/" \
-    --jq '.[] | "\(.object.sha) \(.ref)"' |
-  while read -r sha ref; do post_status "$sha" "$(gate_state "$1" "$2" "$(pr_of "$ref")")"; done
-}
-
-var_get() { gh variable get "$1" -R "$repo" 2>/dev/null || true; }
-
-var_set() { gh variable set "$1" -R "$repo" --body "$2" >/dev/null; }
-
-var_unset() {
-  if [ -n "$(var_get "$1")" ]; then gh variable delete "$1" -R "$repo" >/dev/null; fi
-}
-
 ruleset_id() {
   gh api --paginate "repos/$repo/rulesets" --jq ".[] | select(.name == \"$ruleset\") | .id"
+}
+
+enforcement() {
+  local id
+  id=$(ruleset_id)
+  if [ -z "$id" ]; then echo missing; return; fi
+  gh api "repos/$repo/rulesets/$id" --jq .enforcement
 }
 
 set_enforcement() { # active | disabled
@@ -74,6 +41,14 @@ set_enforcement() { # active | disabled
   gh api "repos/$repo/rulesets/$id" |
     jq --arg e "$1" '{name, target, enforcement: $e, conditions, rules, bypass_actors}' |
     gh api -X PUT "repos/$repo/rulesets/$id" --input - >/dev/null
+}
+
+queue() { # the pull request numbers in the develop merge queue
+  gh api graphql -f query='query($o: String!, $n: String!, $b: String!) {
+    repository(owner: $o, name: $n) { mergeQueue(branch: $b) {
+      entries(first: 100) { nodes { pullRequest { number } } } } } }' \
+    -f o="$owner" -f n="$name" -f b="$base" \
+    --jq '.data.repository.mergeQueue.entries.nodes[]?.pullRequest.number'
 }
 
 install() {
@@ -87,12 +62,29 @@ install() {
     enforcement: "disabled",
     conditions: {ref_name: {include: [$ref], exclude: []}},
     bypass_actors: [{actor_id: null, actor_type: "DeployKey", bypass_mode: "always"}],
-    rules: [{type: "required_status_checks", parameters: {
-      strict_required_status_checks_policy: false,
-      required_status_checks: [{context: "release-hold"}]
-    }}]
+    rules: [{type: "update"}]
   }' | gh api -X POST "repos/$repo/rulesets" --input - >/dev/null
   echo "release-hold: created \"$ruleset\" (disabled)"
+}
+
+fix() {
+  local pr=$1 n=0 queued others
+  [[ $pr =~ ^[0-9]+$ ]] || die "usage: dev/release-hold fix <pr>"
+  [ "$(enforcement)" = active ] || die "$base is not on hold: nothing to fix through"
+  queued=$(queue)
+  others=$(grep -vx "$pr" <<< "$queued" || true)
+  [ -z "$others" ] || die "the merge queue holds other pull requests: $(tr '\n' ' ' <<< "$others")"
+  trap 'set_enforcement active' EXIT
+  set_enforcement disabled
+  gh api graphql -f query='mutation($id: ID!) {
+    enqueuePullRequest(input: {pullRequestId: $id}) { mergeQueueEntry { state } } }' \
+    -f id="$(gh pr view "$pr" -R "$repo" --json id -q .id)" >/dev/null
+  until [ "$(gh pr view "$pr" -R "$repo" --json state -q .state)" = MERGED ]; do
+    n=$((n + 1))
+    [ "$n" -le "${RELEASE_HOLD_POLLS:-45}" ] || die "#$pr did not merge: $base is on hold again"
+    sleep 20
+  done
+  echo "release-hold: #$pr merged through the fix; $base is on hold again"
 }
 
 case ${1:-} in
@@ -100,43 +92,21 @@ case ${1:-} in
     install
     ;;
   set)
-    var_set RELEASE_HOLD set
-    var_unset RELEASE_HOLD_FIX
     set_enforcement active
-    refresh set ""
+    echo "release-hold: $base is on hold"
     ;;
   fix)
-    [[ ${2:-} =~ ^[0-9]+$ ]] || die "usage: dev/release-hold fix <pr>"
-    [ -n "$(var_get RELEASE_HOLD)" ] || die "$base is not on hold: there is nothing to fix through"
-    var_set RELEASE_HOLD_FIX "$2"
-    refresh set "$2"
+    fix "${2:-}"
     ;;
   lift)
-    var_unset RELEASE_HOLD_FIX
-    var_unset RELEASE_HOLD
     set_enforcement disabled
-    refresh "" ""
+    echo "release-hold: $base is released"
     ;;
   status)
-    held=$(var_get RELEASE_HOLD)
-    fix=$(var_get RELEASE_HOLD_FIX)
-    gate=$(gh api --paginate "repos/$repo/rulesets" \
-      --jq ".[] | select(.name == \"$ruleset\") | .enforcement")
-    echo "hold: ${held:-none}  fix: ${fix:-none}  gate: ${gate:-missing}"
-    gh pr list -R "$repo" --base "$base" --state open --limit 200 --json number,headRefOid \
-      --jq '.[] | "\(.number) \(.headRefOid)"' |
-    while read -r pr sha; do
-      state=$(gh api "repos/$repo/commits/$sha/statuses" \
-        --jq '[.[] | select(.context == "release-hold")][0].state // "none"')
-      echo "#$pr $sha release-hold: $state"
-    done
-    ;;
-  post)
-    [ $# -eq 3 ] || die "usage: dev/release-hold post <sha> <pr|queue-ref>"
-    post_status "$2" "$(gate_state "${RELEASE_HOLD:-}" "${RELEASE_HOLD_FIX:-}" "$(pr_of "$3")")"
+    echo "$base: lock $(enforcement); merge queue: $(queue | tr '\n' ' ')"
     ;;
   *)
-    sed -n '2,12p' "$0" >&2
+    sed -n '2,11p' "$0" >&2
     exit 2
     ;;
 esac
