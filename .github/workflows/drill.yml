@@ -1,0 +1,9 @@
+name: drill
+on:
+  pull_request:
+  merge_group:
+jobs:
+  slow:
+    runs-on: ubuntu-latest
+    steps:
+      - run: sleep 120
