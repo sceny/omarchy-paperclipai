@@ -14,7 +14,9 @@ The bar builds one copy of the plugin per screen, so `ScreensShareOneStop`
 runs the script as several copies (same session id, same state directory):
 a stop through one is honoured by the others, a stop recorded for a unit
 stopped from a terminal is not undone, racing copies make one `service start`,
-and an explicit Start or a new shell session ends the stop.
+a new shell session (a shell restart, a reboot) keeps the stop, and only an
+explicit Start ends it. Stop disables the unit and Start enables it, so login
+follows the owner's choice too.
 """
 
 import http.server
@@ -120,12 +122,21 @@ class ServiceScript(Harness):
         self.assertNotIn("service stop", self.recorded())
         self.assertTrue(os.path.exists(self.up), "an instance in a terminal is left running")
 
-    def test_start_on_a_running_instance_does_nothing(self):
+    def test_start_on_a_running_instance_only_brings_login_back(self):
         open(self.up, "w").close()
         run = self.run_script("start", "--quiet")
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stdout, "")
-        self.assertEqual(self.recorded(), "")
+        self.assertNotIn("paperclipai service", self.recorded())
+        self.assertIn("systemctl --user enable --quiet paperclipai.service", self.recorded())
+
+    def test_stop_disables_the_unit_and_start_enables_it(self):
+        open(self.up, "w").close()
+        self.assertEqual(self.run_script("stop", "--quiet").returncode, 0)
+        self.assertIn("systemctl --user disable --quiet paperclipai.service", self.recorded())
+        self.assertNotIn("enable --quiet", self.recorded().replace("disable --quiet", ""))
+        self.assertEqual(self.run_script("start", "--quiet").returncode, 0)
+        self.assertIn("systemctl --user enable --quiet paperclipai.service", self.recorded())
 
     def test_start_runs_the_service_and_waits_for_the_answer(self):
         run = self.run_script("start", "--quiet")
@@ -189,24 +200,24 @@ class ScreensShareOneStop(Harness):
         self.assertEqual(self.copy("autostart").returncode, 0)
         self.assertEqual(self.starts(), 0)
 
-    def test_an_instance_answering_again_ends_the_stop(self):
-        # Stopped by hand, then started from a terminal (no script of ours):
-        # once the plugin sees it answer, a later crash is started again.
+    def test_a_stop_from_a_terminal_disables_the_unit(self):
+        self.assertEqual(self.copy("mark-stopped").returncode, 0)
+        self.assertIn("systemctl --user disable --quiet paperclipai.service", self.recorded())
+
+    def test_an_instance_started_outside_does_not_end_the_stop(self):
+        # Running while the owner's stop holds is a fault the plugin reports;
+        # it never quietly forgets the stop, so a later crash stays down.
         self.assertEqual(self.copy("mark-stopped").returncode, 0)
         open(self.up, "w").close()
-        self.assertEqual(self.copy("mark-running").returncode, 0)
-        self.assertFalse(os.path.exists(self.marker))
+        self.assertEqual(self.copy("mark-running").returncode, 1)
+        self.assertTrue(os.path.exists(self.marker))
         os.remove(self.up)
         self.assertEqual(self.copy("autostart").returncode, 0)
-        self.assertEqual(self.starts(), 1)
-
-    def test_mark_running_keeps_the_stop_while_nothing_answers(self):
-        # The report that asked may be a poll old: only an answer now counts.
-        self.assertEqual(self.copy("mark-stopped").returncode, 0)
-        self.assertEqual(self.copy("mark-running").returncode, 0)
-        self.assertTrue(os.path.exists(self.marker))
-        self.assertEqual(self.copy("autostart").returncode, 0)
         self.assertEqual(self.starts(), 0)
+
+    def test_the_guarded_start_says_when_it_tried(self):
+        self.assertEqual(self.copy("autostart").stdout, "attempted\n")
+        self.assertEqual(self.copy("autostart").stdout, "", "running already: nothing tried")
 
     def test_without_a_stop_the_guarded_start_starts_it(self):
         run = self.copy("autostart")
@@ -257,12 +268,13 @@ class ScreensShareOneStop(Harness):
         self.assertEqual(self.run_script("start", "--quiet").returncode, 0)
         self.assertFalse(os.path.exists(self.marker))
 
-    def test_a_shell_restart_ends_the_stop(self):
+    def test_a_shell_restart_keeps_the_stop(self):
+        # `omarchy update` restarts the shell: a new session, the same stop.
         open(self.up, "w").close()
         self.copy("stop")
         self.assertEqual(self.copy("autostart", session="shell-two").returncode, 0)
-        self.assertEqual(self.starts(), 1)
-        self.assertFalse(os.path.exists(self.marker), "the old session's marker is removed")
+        self.assertEqual(self.starts(), 0)
+        self.assertTrue(os.path.exists(self.marker), "the stop outlives the session")
 
     def test_a_stop_by_hand_with_no_session_holds_until_start(self):
         open(self.up, "w").close()

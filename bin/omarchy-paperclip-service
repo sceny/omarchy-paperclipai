@@ -3,15 +3,16 @@
 #
 # Usage:
 #   omarchy-paperclip-service start|stop|restart|install|status [--quiet]
-#   omarchy-paperclip-service autostart|mark-stopped|mark-running --session ID [--quiet]
+#   omarchy-paperclip-service autostart|mark-stopped --session ID [--quiet]
 #
 # Every copy of the plugin (the bar builds one per screen) and every stop path
 # share one state in the plugin's state directory:
-#   stopped-by-user     written by `stop` and `mark-stopped`, removed by `start`,
-#                       `restart`, `install` and `mark-running` (the instance
-#                       answers again, however it was started); holds the shell session it
-#                       belongs to, and `autostart` honours it only for that
-#                       session (a shell restart is a new session)
+#   stopped-by-user     the owner's stop. Written by `stop` and `mark-stopped`,
+#                       removed only by `start`, `restart` and `install`: a
+#                       stop survives plugin reloads, shell restarts, logout and
+#                       reboot, and nothing but a start the owner asks for ends
+#                       it. While it exists the systemd unit is disabled, so
+#                       login does not start the server either
 #   auto-start-attempt  "<session> <epoch>": one automatic start per ten
 #                       minutes for the whole shell
 #   start.lock          flock: one start at a time
@@ -57,18 +58,16 @@ write_stop_marker() {
 
 clear_stop_marker() { rm -f "$stop_marker"; }
 
-stop_honoured() {
-  # A marker holds for the session that wrote it. An empty session (a stop made
-  # by hand in a terminal) holds until the next start. A marker from another
-  # session is stale and is removed.
-  [[ -e $stop_marker ]] || return 1
-  local owner
-  owner=$(head -n 1 "$stop_marker" 2>/dev/null)
-  if [[ -z $owner || $owner == "$session" ]]; then
-    return 0
-  fi
-  rm -f "$stop_marker"
-  return 1
+# The marker holds until the owner starts Paperclip again, whatever session
+# wrote it: a shell restart (the one `omarchy update` does) is not a start.
+stop_honoured() { [[ -e $stop_marker ]]; }
+
+# Login follows the owner's choice: a stopped server is not started by the
+# unit's `WantedBy=` at the next login. Best effort: a unit that cannot be
+# enabled or disabled (a static or generated one) is left as it is.
+unit_follows() {
+  # unit_follows enable|disable
+  systemctl --user "$1" --quiet paperclipai.service >/dev/null 2>&1 || true
 }
 
 attempted_recently() {
@@ -112,10 +111,13 @@ take_lock() {
 
 do_start() {
   if pc_health_ok; then
+    # Started outside the plugin: the owner's start still brings login back.
+    service_installed && unit_follows enable
     say "Paperclip is already running."
     return 0
   fi
   if service_installed; then
+    unit_follows enable
     say "Starting paperclipai.service…"
     pc_run_cli service start >/dev/null 2>&1 {lock_fd}>&- || systemctl --user start paperclipai.service
   else
@@ -144,7 +146,9 @@ start)
   ;;
 autostart)
   # The guarded start behind "Keep Paperclip running". Every copy of the plugin
-  # asks; the marker, the lock and the attempt file make it one start.
+  # asks; the marker, the lock and the attempt file make it one start. It
+  # prints `attempted` when it tried a start, so the plugin reads the instance
+  # again only when something may have changed.
   stop_honoured && exit 0
   service_installed || exit 0
   take_lock -n || exit 0
@@ -152,18 +156,15 @@ autostart)
   attempted_recently && exit 0
   pc_health_ok && exit 0
   printf '%s %s\n' "$session" "$(date +%s)" >"$attempt_file"
+  echo attempted
   do_start
   exit $?
   ;;
 mark-stopped)
+  # The plugin saw the unit stop cleanly from outside (systemctl, the CLI):
+  # that is the owner's stop too, and it holds the same way.
   write_stop_marker || exit 1
-  ;;
-mark-running)
-  # The plugin saw the instance answer again. A start from a terminal
-  # (`systemctl --user start`) passes no script of ours, so the stop it ends
-  # is ended here; otherwise a later crash would not be restarted. Only an
-  # answer now counts: the report that asked may be a poll old.
-  pc_health_ok && clear_stop_marker
+  service_installed && unit_follows disable
   exit 0
   ;;
 stop)
@@ -175,6 +176,7 @@ stop)
       pc_fail "Could not stop paperclipai.service."
       exit 1
     fi
+    unit_follows disable
     say "Stopped paperclipai.service."
   else
     pc_warn "No background service installed; stop the terminal running 'paperclipai run'."
@@ -184,6 +186,7 @@ stop)
 restart)
   clear_stop_marker
   if service_installed; then
+    unit_follows enable
     say "Restarting paperclipai.service…"
     pc_run_cli service restart >/dev/null 2>&1 || systemctl --user restart paperclipai.service
     pc_wait_for_health 60 || {
@@ -208,7 +211,7 @@ status)
   pc_status | jq -r '"state:   \(.state)\nsummary: \(.summary)\nservice: \(.service.activeState // "unknown") (installed: \(.service.installed))\napi:     \(.apiBase)"' 2>/dev/null
   ;;
 *)
-  pc_fail "Unknown action: $action (use start, stop, restart, install or status)"
+  pc_fail "Unknown action: $action (use start, stop, restart, install, status, autostart or mark-stopped)"
   exit 1
   ;;
 esac

@@ -14,11 +14,12 @@ Contract (schemaVersion 1):
     {
       "schemaVersion": 1,
       "generatedAt": "2026-10-09T17:00:00Z",
-      "state": "needs-you|working|idle|stopped|not-installed|needs-auth|untrusted-listener",
+      "state": "needs-you|working|idle|off|stopped|running-unwanted|not-installed|needs-auth|untrusted-listener",
       "summary": "5 need you",
       "apiBase": "http://127.0.0.1:3100",
       "instance": "default",
       "reachable": true,
+      "stoppedByUser": false,
       "authRequired": false,
       "cli": { "installed": true, "path": "...", "npx": true },
       "health": { "status": "ok", "version": "...", "bootstrapStatus": "ready" },
@@ -46,6 +47,12 @@ not something that session may read as an instruction.
 `deskBadgeCount`, which counts rows that are *new today* and so falls to zero
 at midnight whether or not anybody did the work. The bar bubble is the length
 of a list, and this is that list.
+
+`stoppedByUser` is the owner's stop, the marker bin/omarchy-paperclip-service
+keeps. It splits "not answering" in two: `off` (stopped on purpose: a state,
+not a problem) and `stopped` (it should run and does not: a fault). An
+instance that answers while the stop holds is `running-unwanted`, a fault too,
+once the stop is older than STOP_SETTLE_SEC (a stop takes a moment to land).
 """
 
 from __future__ import annotations
@@ -123,6 +130,19 @@ def home() -> str:
 def state_dir() -> str:
     base = env("XDG_STATE_HOME") or os.path.join(home(), ".local", "state")
     return os.path.join(base, "omarchy", "paperclipai")
+
+
+# How long the owner's stop may take to land before an instance that still
+# answers is a fault rather than a stop in progress.
+STOP_SETTLE_SEC = 120
+
+
+def stop_age(now: float):
+    """Seconds since the owner's stop, or None when no stop holds."""
+    try:
+        return max(0.0, now - os.stat(os.path.join(state_dir(), "stopped-by-user")).st_mtime)
+    except OSError:
+        return None
 
 
 def instance_dir(instance: str) -> str:
@@ -784,6 +804,7 @@ def redact(report: dict) -> dict:
         "service": {k: v for k, v in report["service"].items() if k != "reason"},
         "webapp": {"installed": report["webapp"]["installed"], "path": report["webapp"]["path"]},
         "reachable": report["reachable"],
+        "stoppedByUser": report["stoppedByUser"],
         "authRequired": report["authRequired"],
         "health": {k: safe_token(health.get(k)) for k in ("status", "version", "bootstrapStatus", "deploymentMode")},
         "attention": report["attention"],
@@ -825,17 +846,28 @@ def redact(report: dict) -> dict:
     return kept
 
 
-def derive_state(report: dict) -> None:
-    """One word for the bar icon, one line for the panel."""
+def derive_state(report: dict, stopped_for=None) -> None:
+    """One word for the bar icon, one line for the panel. `stopped_for` is
+    the age of the owner's stop in seconds, None when none holds."""
+    report["stoppedByUser"] = stopped_for is not None
+    service = report.get("service") or {}
+    settling = stopped_for is not None and (
+        stopped_for < STOP_SETTLE_SEC or service.get("activeState") == "deactivating")
     if report["untrusted"]:
         report["state"] = "untrusted-listener"
         report["summary"] = "Paperclip's address is not yours"
     elif not report["cli"]["installed"] and not report["instanceExists"]:
         report["state"] = "not-installed"
         report["summary"] = "Paperclip is not set up"
+    elif not report["reachable"] and stopped_for is not None:
+        report["state"] = "off"
+        report["summary"] = "Paperclip is stopped"
     elif not report["reachable"]:
         report["state"] = "stopped"
         report["summary"] = "Paperclip is not running"
+    elif stopped_for is not None and not settling:
+        report["state"] = "running-unwanted"
+        report["summary"] = "Paperclip is running, but you stopped it"
     elif report["authRequired"]:
         report["state"] = "needs-auth"
         report["summary"] = "Paperclip needs a token"
@@ -910,6 +942,7 @@ def probe(args: argparse.Namespace) -> int:
         "service": systemd_service(env("PAPERCLIP_OMARCHY_UNIT", "paperclipai.service"), 3.0),
         "webapp": webapp(name),
         "reachable": False,
+        "stoppedByUser": False,
         "untrusted": False,
         "authRequired": False,
         "health": {},
@@ -1006,7 +1039,7 @@ def probe(args: argparse.Namespace) -> int:
         report["retryableCount"] = int(report["inboxCounts"].get("failed_run", 0))
         report["moving"] = report["moving"][:items]
 
-    derive_state(report)
+    derive_state(report, stop_age(time.time()))
     if not report["webapp"]["installed"] and report["reachable"]:
         report["problems"].append("No web app launcher yet (run omarchy-paperclip-webapp)")
 

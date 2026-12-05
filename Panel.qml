@@ -95,11 +95,11 @@ Panel {
       return
     }
     if (!retryArmed) {
-      retryArmed = true
+      root.retryArmed = true
       retryArmTimer.restart()
       return
     }
-    retryArmed = false
+    root.retryArmed = false
     retryArmTimer.stop()
     service.retryAll()
   }
@@ -165,18 +165,18 @@ Panel {
   onOpenedChanged: {
     service.panelOpen = opened
     if (opened) {
-      cursorActive = false
-      rowIndex = 0
-      showAllRows = false
-      cardFilter = ""
-      retryArmed = false
+      root.cursorActive = false
+      root.rowIndex = 0
+      root.showAllRows = false
+      root.cardFilter = ""
+      root.retryArmed = false
       service.stopArmed = false
       service.clearNotes()
       if (panelFlick) panelFlick.contentY = 0
       service.refresh()
-      reveal = 0
+      root.reveal = 0
       if (root.motion) revealAnimation.restart()
-      else reveal = 1
+      else root.reveal = 1
       Qt.callLater(function() { keyCatcher.forceActiveFocus() })
     }
   }
@@ -199,15 +199,15 @@ Panel {
   }
 
   function moveCursor(dx, dy) {
-    cursorActive = true
+    root.cursorActive = true
     if (dy === 0 || rowCount === 0) return
-    rowIndex = Math.max(0, Math.min(rowCount - 1, rowIndex + dy))
+    root.rowIndex = Math.max(0, Math.min(rowCount - 1, rowIndex + dy))
     scrollCursorIntoView()
   }
 
   function setRowCursor(index) {
-    cursorActive = true
-    rowIndex = index
+    root.cursorActive = true
+    root.rowIndex = index
   }
 
   function activateCursor() {
@@ -274,7 +274,9 @@ Panel {
     bar: root.bar
     tooltipText: Model.tooltipText(service.report, service.quiet)
     active: !root.asleep && (service.attention > 0 || service.trouble)
-    dimmed: root.asleep || service.instanceState === "idle" || service.instanceState === "unknown"
+    // Stopped on purpose is an "off" like idle: dimmed, still, no badge.
+    dimmed: root.asleep || service.instanceState === "idle" || service.instanceState === "unknown" ||
+            service.instanceState === "off"
     slotSize: Style.bar.iconSlot + root.shownLane
 
     onPressed: function(buttonCode) {
@@ -284,9 +286,10 @@ Panel {
     }
 
     // The bar wears the brand mark, not a font glyph: the same paperclip the
-    // panel and the app launcher show. State is carried by its color and its
-    // motion — urgent when a person is needed, a light running along the wire
-    // while agents work — so the shape itself never changes.
+    // panel and the app launcher show. State is carried by its color and the
+    // bubble, so the shape itself never changes. Motion only marks a change:
+    // a few breaths when a person is needed, one light along the wire when
+    // agents start (PaperclipMark).
     iconComponent: Component {
       // The loader resizes its root to the whole icon canvas, so the mark sits
       // in a root of its own and keeps the size it asks for.
@@ -397,27 +400,9 @@ Panel {
         NumberAnimation { target: bubble; property: "scale"; to: 1.0; duration: 260; easing.type: Easing.OutBack }
       }
 
-      // Agents working, nobody waiting: breathe. Stopping the loop leaves the
-      // opacity wherever the last frame put it, so settle it by hand.
-      readonly property bool breathing: visible && root.motion &&
-        service.working > 0 && service.attention === 0
-      onBreathingChanged: if (!breathing) settleBubble.restart()
-
-      NumberAnimation {
-        id: settleBubble
-        target: bubble
-        property: "opacity"
-        to: 1.0
-        duration: 240
-        easing.type: Easing.OutCubic
-      }
-
-      SequentialAnimation {
-        running: bubble.breathing
-        loops: Animation.Infinite
-        NumberAnimation { target: bubble; property: "opacity"; to: 0.35; duration: 900; easing.type: Easing.InOutQuad }
-        NumberAnimation { target: bubble; property: "opacity"; to: 1.0; duration: 900; easing.type: Easing.InOutQuad }
-      }
+      // Agents working, nobody waiting: the dot says so and holds still. A
+      // state that lasts hours is not animated; the mark's one lap when the
+      // agents start is the motion.
     }
   }
 
@@ -614,7 +599,9 @@ Panel {
                 radius: width / 2
                 Layout.alignment: Qt.AlignVCenter
                 property real pulse: 0.9
-                color: serviceRow.control.state === "stopped" ? root.urgent : root.foreground
+                // Stopped on purpose is not a fault, so it is not painted as one.
+                color: serviceRow.control.state === "stopped" && service.instanceState !== "off"
+                       ? root.urgent : root.foreground
                 opacity: serviceRow.busy ? pulse : (serviceRow.control.state === "running" ? 0.9 : 0.65)
 
                 SequentialAnimation on pulse {

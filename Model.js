@@ -53,9 +53,23 @@ var MAX_SEEN_KEYS = 500
 // once a minute; the open panel reads it at least every 20 seconds.
 var REFRESH_DEFAULT_SEC = 60
 var REFRESH_PANEL_SEC = 20
+// While the owner has stopped Paperclip the closed bar has nothing to read:
+// it only looks, this often, for a server that runs when it should not. The
+// check is one refused connection and one `systemctl show`.
+var OFF_CHECK_SEC = 300
 
-function refreshIntervalMs(seconds, panelOpen) {
-  return (panelOpen ? Math.min(seconds, REFRESH_PANEL_SEC) : seconds) * 1000
+function refreshIntervalMs(seconds, panelOpen, state) {
+  if (panelOpen) return Math.min(seconds, REFRESH_PANEL_SEC) * 1000
+  if (String(state || "") === "off") return Math.max(seconds, OFF_CHECK_SEC) * 1000
+  return seconds * 1000
+}
+
+// Omarchy's Do Not Disturb is read through its CLI, one process per read. It
+// only changes what a toast does and whether the bar shows the zzz, so the
+// closed bar reads it once per report while the instance answers (nothing
+// toasts otherwise), and the open panel reads it on its own short clock.
+function dndWanted(report, panelOpen) {
+  return panelOpen === true || (!!report && report.reachable === true)
 }
 
 // The inbox filter the probe is asked for. `All` costs the server a second
@@ -74,6 +88,8 @@ function emptyReport() {
     summary: "Checking…",
     apiBase: "",
     reachable: false,
+    // The owner's stop holds (see bin/omarchy-paperclip-service).
+    stoppedByUser: false,
     authRequired: false,
     cli: { installed: false, path: "", npx: false },
     service: { supported: false, installed: false, active: false },
@@ -348,10 +364,14 @@ function errorSummary(row) {
   return label
 }
 
+// `off` is not here: a stop the owner chose is a state, not a problem. It
+// gets no badge, no motion and no toast. `stopped` (it should run and does
+// not) and `running-unwanted` (it runs although the owner stopped it) are the
+// faults.
 function isTrouble(state) {
   return state === "stopped" || state === "not-installed" ||
     state === "needs-auth" || state === "probe-failed" ||
-    state === "untrusted-listener"
+    state === "untrusted-listener" || state === "running-unwanted"
 }
 
 // The one-line answer the bar tooltip gives without opening anything.
@@ -423,7 +443,9 @@ function stateTone(state) {
 // version. Kept out of the probe so the panel can label an empty report.
 function stateLabel(state) {
   if (state === "not-installed") return "Not set up"
+  if (state === "off") return "Stopped"
   if (state === "stopped") return "Not running"
+  if (state === "running-unwanted") return "Running anyway"
   if (state === "needs-auth") return "Needs a token"
   if (state === "untrusted-listener") return "Not your Paperclip"
   if (state === "probe-failed") return "Probe failed"
@@ -515,7 +537,13 @@ function primaryAction(report, pending) {
   if (state === "not-installed") {
     return { id: "setup", label: "Set up Paperclip", detail: "Install the CLI and start the instance" }
   }
-  if (state === "stopped") {
+  if (state === "running-unwanted") {
+    // The owner stopped it and something started it again. Stop (`v`) puts it
+    // back; this keeps it, and ends the stop.
+    if (String(pending || "") !== "") return null
+    return { id: "keep", label: "Keep it running", detail: "You stopped Paperclip, and something started it again" }
+  }
+  if (state === "stopped" || state === "off") {
     // A start or stop already under way is not offered a second time.
     if (String(pending || "") !== "") return null
     var service = report.service || {}
@@ -625,20 +653,16 @@ function settlePending(pending, report) {
 // panel's own start or stop is in flight.
 //   "mark-stopped": it answered and its unit is now cleanly inactive, so
 //                   someone stopped it (systemctl, `paperclipai service stop`):
-//                   record that, do not start it.
+//                   record that as the owner's stop, do not start it.
 //   "start":        ask the service script to start it; the script is the one
 //                   that checks the marker, the lock and the ten-minute rule.
-//   "mark-running": it answers and did not before (a start from a terminal,
-//                   or the first look), so any recorded stop is over; a later
-//                   crash is then started again.
-// A unit that is starting, stopping or running without answering is in
-// transition and gets neither. A failed unit is a crash, not a stop.
+// The owner's stop (`off`) is never started and never forgotten here: only a
+// start the owner asks for ends it. A unit that is starting, stopping or
+// running without answering is in transition and gets neither. A failed unit
+// is a crash, not a stop.
 function autoStartStep(wasUp, report, autoStart, busy) {
   var up = !!report && report.reachable === true
   var keep = wasUp === true || up
-  if (up && wasUp !== true && busy !== true && (report.service || {}).installed === true) {
-    return { action: "mark-running", wasUp: true }
-  }
   if (!report || busy === true || String(report.state) !== "stopped") return { action: "", wasUp: keep }
   var service = report.service || {}
   if (service.installed !== true) return { action: "", wasUp: keep }
@@ -742,6 +766,22 @@ function toggleFocus(snooze, omarchyDnd, now) {
   }
   if (!omarchyDnd) return current
   return { step: "", until: 0, focusUntil: now + FOCUS_LIMIT_MS }
+}
+
+// How long until the next snooze or focus deadline passes, in ms; 0 when none
+// is ahead. The plugin wakes once at that moment instead of ticking a clock
+// the whole time. A little past the deadline, so it has passed when read.
+var SNOOZE_WAKE_SLACK_MS = 250
+var SNOOZE_WAKE_MAX_MS = 6 * 3600 * 1000
+
+function snoozeWakeMs(snooze, now) {
+  var next = 0
+  var deadlines = snooze ? [asMillis(snooze.until), asMillis(snooze.focusUntil)] : []
+  for (var i = 0; i < deadlines.length; i++) {
+    var wait = deadlines[i] - now
+    if (wait > 0 && (next === 0 || wait < next)) next = wait
+  }
+  return next === 0 ? 0 : Math.min(next + SNOOZE_WAKE_SLACK_MS, SNOOZE_WAKE_MAX_MS)
 }
 
 // "14:30" today, "tomorrow 09:00" the next day.
@@ -867,7 +907,8 @@ function diffNotifications(previous, next, level, seen, since) {
   // shows on the bar icon; a toast for it is `Everything`'s.
   var all = mode === NOTIFY_ALL
 
-  if (previous.reachable && !next.reachable && all) {
+  // A stop the owner chose says nothing: they know, and it is not a fault.
+  if (previous.reachable && !next.reachable && all && next.state !== "off") {
     out.notifications.push({
       key: "instance:stopped",
       urgency: "critical",
@@ -876,13 +917,26 @@ function diffNotifications(previous, next, level, seen, since) {
       body: "Nothing is answering on " + String(next.apiBase || "the instance") + ".",
       action: "doctor"
     })
-  } else if (!previous.reachable && next.reachable && all) {
+  } else if (!previous.reachable && next.reachable && all && next.state !== "running-unwanted") {
     out.notifications.push({
       key: "instance:started",
       urgency: "low",
       glyph: GLYPH_OK,
       summary: "Paperclip is running",
       body: String(next.summary || ""),
+      action: "open"
+    })
+  }
+
+  // Running although the owner stopped it: a fault that costs battery, and a
+  // decision (keep it, or stop it again), so every level but Off says it.
+  if (next.state === "running-unwanted" && previous.state !== "running-unwanted") {
+    out.notifications.push({
+      key: "instance:running-unwanted",
+      urgency: "normal",
+      glyph: GLYPH_PAPERCLIP,
+      summary: "Paperclip is running again",
+      body: "You stopped it, and something started it. Open the panel to keep it or stop it.",
       action: "open"
     })
   }
@@ -1202,6 +1256,9 @@ if (typeof module !== "undefined" && module.exports) {
     SERVICE_PENDING_MS: SERVICE_PENDING_MS,
     REFRESH_DEFAULT_SEC: REFRESH_DEFAULT_SEC,
     REFRESH_PANEL_SEC: REFRESH_PANEL_SEC,
+    OFF_CHECK_SEC: OFF_CHECK_SEC,
+    dndWanted: dndWanted,
+    snoozeWakeMs: snoozeWakeMs,
     refreshIntervalMs: refreshIntervalMs,
     probeInboxFilter: probeInboxFilter,
     serviceControl: serviceControl,

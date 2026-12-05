@@ -483,7 +483,8 @@ function runProbe(...args) {
   return new Promise((resolve, reject) => {
     const child = spawn("python3", [probe, "--compact", ...args, "--api-base", base],
                         { stdio: ["ignore", "pipe", "pipe"],
-                          env: { ...process.env, PAPERCLIP_DATA_DIR: dataDir } })
+                          env: { ...process.env, PAPERCLIP_DATA_DIR: dataDir,
+                                 XDG_STATE_HOME: path.join(dataDir, "state") } })
     let out = ""
     child.stdout.on("data", (chunk) => { out += chunk })
     child.on("error", reject)
@@ -747,6 +748,36 @@ await group("an instance that is down is still a readable report", async () => {
   assert.equal(report.attention, 0)
   assert.equal(report.retryableCount, 0)
   assert.deepEqual(report.needs, [])
+  assert.equal(report.stoppedByUser, false)
+})
+
+await group("the owner's stop is a state, and running through it is a fault", async () => {
+  const stateDir = path.join(dataDir, "state", "omarchy", "paperclipai")
+  const marker = path.join(stateDir, "stopped-by-user")
+  fs.mkdirSync(stateDir, { recursive: true })
+  fs.writeFileSync(marker, "\n")
+  try {
+    routes = {}
+    let report = await runProbe()
+    assert.equal(report.state, "off", "down while stopped on purpose is not a fault")
+    assert.equal(report.stoppedByUser, true)
+    assert.equal(report.attention, 0)
+
+    routes["GET /api/health"] = { status: 200, body: { status: "ok", version: "test" } }
+    routes["GET /api/companies"] = { status: 200, body: { companies: [] } }
+    report = await runProbe()
+    assert.equal(report.state, "idle", "a stop that has just been asked for is still landing")
+
+    const old = new Date(Date.now() - 10 * 60 * 1000)
+    fs.utimesSync(marker, old, old)
+    report = await runProbe()
+    assert.equal(report.state, "running-unwanted")
+    assert.equal(report.stoppedByUser, true)
+    assert.equal((await runProbe("--redacted")).stoppedByUser, true)
+  } finally {
+    fs.rmSync(marker, { force: true })
+    routes = {}
+  }
 })
 
 server.close()

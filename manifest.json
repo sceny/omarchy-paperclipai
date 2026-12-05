@@ -13,7 +13,7 @@
   },
   "barWidget": {
     "displayName": "Paperclip",
-    "description": "One paperclip in the bar for your Paperclip instance: it turns urgent when something needs you, carries a light while agents work, and opens a panel to open, start or repair it.",
+    "description": "One paperclip in the bar for your Paperclip instance: it turns urgent when something needs you, shows a dot while agents work, and opens a panel to open, start or repair it.",
     "category": "AI",
     "aliases": ["paperclip", "paperclipai"],
     "allowMultiple": false,
@@ -62,7 +62,7 @@
         "label": "Keep Paperclip running",
         "options": ["On", "Off"],
         "defaultValue": "On",
-        "description": "Start the background service when the instance is found down, at most once every ten minutes for the whole shell. A stop (from the panel, systemctl or the CLI) keeps it stopped until you press Start or the shell restarts. Turn this Off to keep it stopped regardless."
+        "description": "Start the background service when it should run and is found down (a crash), at most once every ten minutes for the whole shell. A stop you make (from the panel, systemctl or the CLI) keeps it stopped, across restarts and reboots, until you press Start. Turn this Off to never start it automatically."
       },
       {
         "key": "showCount",
@@ -78,7 +78,7 @@
         "label": "Animations",
         "options": ["On", "Off"],
         "defaultValue": "On",
-        "description": "Off keeps the same layout and colors and only removes the movement: the panel's fade-in, the travelling light on the icon and the pulse on the bubble."
+        "description": "Off keeps the same layout and colors and only removes the movement: the panel's fade-in, the light that runs once along the icon when agents start, and the few breaths when something needs you. The icon holds still between changes either way."
       },
       {
         "key": "refreshIntervalSec",
