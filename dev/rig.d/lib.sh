@@ -75,7 +75,7 @@ rig_define_paths() {
   RIG_STUB_BIN="$RIG_SESSION/stub-bin"
   RIG_PKG_REPO="$RIG_SESSION/package.git"
   RIG_STATE_FILE="$RIG_SESSION/rig.state"
-  RIG_HYPR_CONF="$RIG_SESSION/hyprland.conf"
+  RIG_HYPR_CONF="$RIG_SESSION/hyprland.lua"
   RIG_PLUGINS_DIR="$RIG_HOME/.config/omarchy/plugins"
   RIG_PAPERCLIP_DATA="$RIG_HOME/.paperclip"
 

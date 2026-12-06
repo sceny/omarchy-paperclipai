@@ -28,12 +28,14 @@ run python3 test/test_state.py
 run python3 test/test_notify.py
 run python3 test/test_vendored_renderer.py
 run python3 test/test_service.py
+run python3 test/test_rig_hypr_conf.py
 run bash test/test_follow_develop.sh
 run python3 test/test_loaded_code.py
 run python3 test/test_release_prepare.py
 run python3 test/test_release_head.py
 run python3 test/test_develop_sync.py
 run python3 test/test_public_text.py
+run python3 test/test_release_hold.py
 run python3 test/test_workflows.py
 run bash dev/regression.sh --self-check
 

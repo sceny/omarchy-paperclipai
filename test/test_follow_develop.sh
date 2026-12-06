@@ -70,6 +70,16 @@ rm -f "$T/restarted"
 run
 check "then nothing changed: no restart" '[[ ! -e $T/restarted ]]'
 
+# A clean checkout ahead of its branch (an install of a branch under review) has
+# nothing to take: no update, no restart marker, on this pass or the next (SCE-2983).
+( cd "$FOLLOW_PLUGINS_DIR/p.one" && echo local >g && git add g && git commit -qm ahead )
+ahead=$(git -C "$FOLLOW_PLUGINS_DIR/p.one" rev-parse HEAD)
+run
+check "ahead of its branch: logged ahead, rc 0, no marker, no restart" '[[ $(cat $T/rc) == 0 && ! -e $T/restarted && ! -e $FOLLOW_STATE_DIR/restart-pending ]] && jq -e "select(.plugin==\"p.one\" and .result==\"ahead\" and .from==\"$ahead\")" $T/out >/dev/null && ! grep -q "\"plugin\":\"p.one\",\"result\":\"updated\"" $T/out'
+run
+check "still ahead on the next pass: still no restart, HEAD unmoved" '[[ ! -e $T/restarted && ! -e $FOLLOW_STATE_DIR/restart-pending && $(git -C $FOLLOW_PLUGINS_DIR/p.one rev-parse HEAD) == $ahead ]] && grep -q "\"result\":\"ahead\"" $T/out'
+git -C "$FOLLOW_PLUGINS_DIR/p.one" reset -q --hard HEAD~1
+
 # id:branch follows that branch, not FOLLOW_BRANCH; a plain id still follows FOLLOW_BRANCH.
 push_change p.four m1 master
 run
