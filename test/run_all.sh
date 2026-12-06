@@ -38,5 +38,11 @@ run python3 test/test_public_text.py
 run python3 test/test_release_hold.py
 run python3 test/test_workflows.py
 run bash dev/regression.sh --self-check
+# The mark under plain Qt, offscreen: its geometry, and that its motion stops.
+if command -v qml6 >/dev/null 2>&1; then
+  run env QT_QPA_PLATFORM=offscreen timeout 30 qml6 test/smoke_mark.qml
+else
+  printf '== skipped test/smoke_mark.qml: no qml6\n'
+fi
 
 exit "$failed"

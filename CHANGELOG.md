@@ -6,6 +6,33 @@ Each version, newest first, grouped by what it touches. `omarchy plugin
 update sceny.paperclipai` brings the latest; each is a tag (`vX.Y.Z`) and a
 GitHub release with these notes.
 
+## Unreleased
+
+### Fixes
+
+- **A stop you make lasts, and costs nothing.** Stopping Paperclip is now a
+  state, not a problem: the mark is dimmed and still, with no badge, no
+  breathing, no toast, and one look every five minutes instead of polling.
+  The stop survives shell restarts (the one `omarchy update` does), logout and
+  reboot: Stop also disables `paperclipai.service`, and Start enables it
+  again. A Paperclip running anyway is flagged, with *Keep it running* next to
+  Stop.
+- **The bar mark holds still.** It breathes a few times when something comes
+  to need you and runs one light along the wire when agents start, then
+  stays still; the bubble's dot no longer pulses while agents work. A
+  breathing loop that never ended kept the shell busy for as long as the
+  state lasted.
+- **Fewer processes in the background.** Omarchy's Do Not Disturb is read
+  once per report while Paperclip runs (every three seconds only with the
+  panel open, never while it is stopped), a snooze wakes the plugin once at
+  its end instead of a clock ticking every ten seconds, and an automatic
+  start that did nothing no longer sets off a burst of reads.
+
+### Upgrading
+
+- A stop made before this version holds as before, and now also across shell
+  restarts: press Start once to have Paperclip run and start at login again.
+
 ## 0.3.1 — 2026-11-27
 
 ### Highlights

@@ -18,7 +18,9 @@ Item {
   property string pluginDir: ""
   property bool panelOpen: false
   // Omarchy's own Do Not Disturb. A third-party bar widget is not handed the
-  // shell's notification service, so it is polled through the shell's CLI.
+  // shell's notification service, so it is read through the shell's CLI:
+  // every few seconds while the panel is open, once per report while the
+  // instance answers, and never while it is stopped (Model.dndWanted).
   property bool omarchyDnd: false
 
   property var report: Model.emptyReport()
@@ -80,7 +82,9 @@ Item {
   readonly property var serviceControl: Model.serviceControl(report, servicePending)
   // The bar builds one copy of the plugin per screen, so nothing about "stopped
   // by the owner" lives here: the service script keeps it in the state directory
-  // for every copy. A shell restart is a new session id, which ends it.
+  // for every copy, and the probe reports it (state `off`). It outlives shell
+  // restarts and reboots; only a start the owner asks for ends it. The session
+  // id only scopes the ten-minute rule for automatic starts.
   readonly property string shellSession: String(Quickshell.instanceId || ("pid" + Quickshell.processId))
   property bool _wasUp: false
   property double _lastAutoStartAsk: 0
@@ -138,11 +142,11 @@ Item {
                "--inbox-items", panelOpen ? "60" : "20",
                "--inbox-filter", Model.probeInboxFilter(inboxFilter, panelOpen)].concat(instanceArgv())
     if (statusProcess.running) {
-      if (JSON.stringify(argv) !== JSON.stringify(statusProcess.command)) _refreshAgain = true
+      if (JSON.stringify(argv) !== JSON.stringify(statusProcess.command)) root._refreshAgain = true
       return
     }
-    _refreshAgain = false
-    refreshing = true
+    root._refreshAgain = false
+    root.refreshing = true
     statusProcess.command = argv
     statusProcess.running = true
   }
@@ -150,49 +154,55 @@ Item {
   function applyOutput(text, exitCode) {
     var parsed = Model.parseReport(text)
     if (!parsed) {
-      lastError = exitCode === 0 ? "The status probe returned nothing readable."
+      root.lastError = exitCode === 0 ? "The status probe returned nothing readable."
                                  : "The status probe failed (exit " + exitCode + ")."
       return
     }
-    lastError = ""
-    clock = Date.now()
+    root.lastError = ""
+    root.clock = Date.now()
     var diff = Model.diffNotifications(_previousReport, parsed, notifyLevel, _seenKeys, _backlogSince)
-    _seenKeys = diff.seen
-    _backlogSince = diff.since
+    root._seenKeys = diff.seen
+    root._backlogSince = diff.since
     // A snoozed plugin still marks what it saw as seen, so waking it up is
     // never a replay of everything that happened in the meantime.
     if (quiet.toasts) {
       for (var i = 0; i < diff.notifications.length; i++) notify(diff.notifications[i])
     }
-    _previousReport = parsed
-    report = parsed
-    servicePending = Model.settlePending(servicePending, parsed)
+    root._previousReport = parsed
+    root.report = parsed
+    if (!root.panelOpen && Model.dndWanted(parsed, false)) root.probeDnd()
+    var asked = servicePending
+    root.servicePending = Model.settlePending(servicePending, parsed)
     if (servicePending === "") pendingTimer.stop()
-    if (serviceControl.action !== "stop") stopArmed = false
+    // The start or stop came true: nothing left to watch for. A stop on
+    // purpose then reads nothing more until the slow check.
+    if (asked !== "" && servicePending === "") {
+      settleTimer.stop()
+      settleTimer.ticks = 0
+    }
+    if (serviceControl.action !== "stop") root.stopArmed = false
     maybeAutoStart()
   }
 
   // Every copy asks; bin/omarchy-paperclip-service autostart decides: it honours
-  // the stop marker, takes the start lock and allows one attempt per ten
+  // the owner's stop, takes the start lock and allows one attempt per ten
   // minutes for the whole shell. Asking is limited to once a minute per copy
-  // only to keep the script from running on every poll.
+  // only to keep the script from running on every poll, and the instance is
+  // read again only when the script says it tried a start.
   function maybeAutoStart() {
-    var step = Model.autoStartStep(_wasUp, report, autoStart, servicePending !== "" || serviceProcess.running)
-    _wasUp = step.wasUp
+    var step = Model.autoStartStep(_wasUp, report, autoStart,
+                                   servicePending !== "" || serviceProcess.running || autoStartProcess.running)
+    root._wasUp = step.wasUp
     if (step.action === "mark-stopped") {
       Util.execArgv([serviceScript, "mark-stopped", "--session", shellSession])
-      return
-    }
-    if (step.action === "mark-running") {
-      Util.execArgv([serviceScript, "mark-running", "--session", shellSession])
       return
     }
     if (step.action !== "start") return
     var now = Date.now()
     if (now - _lastAutoStartAsk < 60000) return
-    _lastAutoStartAsk = now
-    Util.execArgv([serviceScript, "autostart", "--quiet", "--session", shellSession])
-    settleTimer.restart()
+    root._lastAutoStartAsk = now
+    autoStartProcess.command = [serviceScript, "autostart", "--quiet", "--session", shellSession]
+    autoStartProcess.running = true
   }
 
   function notify(item) {
@@ -214,6 +224,7 @@ Item {
   // so a title or url from the API is always one argument, never a command.
   function actionArgv(action, url) {
     if (action === "url" && url !== "") return openArgv(url, false)
+    if (action === "keep") return [serviceScript, "start"]
     if (action === "setup") return ["omarchy-launch-tui", "--app-id=org.omarchy.paperclip-setup", setupScript]
     if (action === "doctor") return ["omarchy-launch-tui", "--app-id=org.omarchy.paperclip-doctor", doctorScript]
     if (action === "start") return [serviceScript, "start"]
@@ -234,6 +245,10 @@ Item {
   function run(action, url) {
     if (action === "start") {
       startService()
+      return
+    }
+    if (action === "keep") {
+      keepRunning()
       return
     }
     var argv = actionArgv(action, url || "")
@@ -264,7 +279,7 @@ Item {
     var control = serviceControl
     if (control.action !== "start") return refuseService(control)
     if (serviceProcess.running) return "busy"
-    stopArmed = false
+    root.stopArmed = false
     beginService(true)
     return "starting"
   }
@@ -276,14 +291,24 @@ Item {
     if (control.action !== "stop") return refuseService(control)
     if (serviceProcess.running) return "busy"
     if (control.confirm && !stopArmed) {
-      stopArmed = true
+      root.stopArmed = true
       stopArmTimer.restart()
       return "confirm"
     }
-    stopArmed = false
+    root.stopArmed = false
     stopArmTimer.stop()
     beginService(false)
     return "stopping"
+  }
+
+  // Running although the owner stopped it, and the owner wants it after all:
+  // a start, which ends the stop and brings login back. The instance already
+  // answers, so the script only does that.
+  function keepRunning() {
+    if (serviceProcess.running) return "busy"
+    root.stopArmed = false
+    beginService(true)
+    return "starting"
   }
 
   // The one key and the one button: whatever the service can do right now.
@@ -300,7 +325,7 @@ Item {
   }
 
   function beginService(starting) {
-    servicePending = starting ? "start" : "stop"
+    root.servicePending = starting ? "start" : "stop"
     pendingTimer.restart()
     say(starting ? "Starting Paperclip…" : "Stopping Paperclip…")
     serviceProcess.command = starting ? [serviceScript, "start", "--quiet", "--session", shellSession]
@@ -317,14 +342,14 @@ Item {
     // The script said why on stderr; that sentence is the whole answer.
     var complaint = String(serviceErr.text || "").split("\n")[0]
       .replace(/\u001b\[[0-9;]*m/g, "").replace(/^==>\s*/, "").trim()
-    servicePending = ""
+    root.servicePending = ""
     pendingTimer.stop()
     say(complaint !== "" ? complaint : "The service script failed (exit " + exitCode + ")")
     refresh()
   }
 
   function restartInstance() {
-    actionStatus = "Restarting Paperclip…"
+    root.actionStatus = "Restarting Paperclip…"
     Util.execArgv([serviceScript, "restart"])
     settleTimer.restart()
   }
@@ -342,7 +367,7 @@ Item {
     var index = order.indexOf(notifyLevel)
     var next = order[(index + 1 + order.length) % order.length]
     setSetting("notifications", next)
-    actionStatus = Model.notificationLabel(next)
+    root.actionStatus = Model.notificationLabel(next)
     actionStatusTimer.restart()
   }
 
@@ -350,7 +375,7 @@ Item {
 
   function loadSnooze() {
     if (_snoozeLoaded || pluginDir === "" || snoozeLoad.running) return
-    _snoozeLoaded = true
+    root._snoozeLoaded = true
     snoozeLoad.command = [snoozeScript, "get"]
     snoozeLoad.running = true
   }
@@ -359,15 +384,15 @@ Item {
   Component.onCompleted: loadSnooze()
 
   function writeSnooze(next) {
-    clock = Date.now()
-    snooze = next
+    root.clock = Date.now()
+    root.snooze = next
     if (pluginDir === "") return
     Util.execArgv([snoozeScript, "set", next.step === "" ? "none" : next.step,
                    String(next.until), String(next.focusUntil)])
   }
 
   function say(text) {
-    actionStatus = text
+    root.actionStatus = text
     actionStatusTimer.restart()
   }
 
@@ -401,7 +426,7 @@ Item {
 
   onQuietModeChanged: {
     var was = _lastMode
-    _lastMode = quietMode
+    root._lastMode = quietMode
     // A timed snooze that ran out by itself. One line, never the backlog.
     if (was === "plugin" && quietMode !== "plugin" && snooze.until > 0 && snooze.until <= clock) {
       var wake = Model.wakeNotification(report, notifyLevel)
@@ -419,7 +444,7 @@ Item {
   function cycleInboxFilter() {
     var next = inboxFilter === Model.INBOX_ALL ? Model.INBOX_NEEDS_ME : Model.INBOX_ALL
     setSetting("inboxFilter", Model.inboxFilterSetting(next))
-    actionStatus = "Showing: " + Model.inboxFilterLabel(next)
+    root.actionStatus = "Showing: " + Model.inboxFilterLabel(next)
     actionStatusTimer.restart()
     // The setting round-trips through the bar, so ask for the new list once it
     // has had a moment to land.
@@ -437,7 +462,7 @@ Item {
   }
 
   function enqueue(key, note, argv) {
-    _queue = _queue.concat([{ key: String(key || ""), note: String(note || ""), argv: argv }])
+    root._queue = _queue.concat([{ key: String(key || ""), note: String(note || ""), argv: argv }])
     // Never dispatch from inside a signal handler of the process we are
     // waiting on: at `onExited` the old process can still read as running, and
     // a queue that silently refuses to start the next job is a button that
@@ -447,11 +472,11 @@ Item {
 
   function drain() {
     if (writing || inboxProcess.running || _queue.length === 0 || pluginDir === "") return
-    _job = _queue[0]
-    _queue = _queue.slice(1)
-    _result = null
-    writing = true
-    if (_job.note !== "") actionStatus = _job.note
+    root._job = _queue[0]
+    root._queue = _queue.slice(1)
+    root._result = null
+    root.writing = true
+    if (_job.note !== "") root.actionStatus = _job.note
     inboxProcess.command = _job.argv
     inboxProcess.running = true
   }
@@ -462,14 +487,14 @@ Item {
     for (var existing in rowNotes) next[existing] = rowNotes[existing]
     if (text === "") delete next[key]
     else next[key] = String(text)
-    rowNotes = next
+    root.rowNotes = next
   }
 
   function rowNote(key) {
     return key && rowNotes[key] !== undefined ? String(rowNotes[key]) : ""
   }
 
-  function clearNotes() { rowNotes = ({}) }
+  function clearNotes() { root.rowNotes = ({}) }
 
   // One row, or every row in a group. `limit` caps how many members a single
   // keypress may act on, so `t` on a group of a hundred is still one press
@@ -540,7 +565,7 @@ Item {
 
   function reportNoAction(row, text) {
     noteRow(row ? row.key : "", text)
-    actionStatus = text
+    root.actionStatus = text
     actionStatusTimer.restart()
   }
 
@@ -567,15 +592,15 @@ Item {
     if (writing) return
     var companies = retryAllCompanies()
     if (companies.length === 0) {
-      actionStatus = "Nothing to try again"
+      root.actionStatus = "Nothing to try again"
       actionStatusTimer.restart()
       return
     }
     clearNotes()
-    _retryCompanies = companies
-    _retryBudget = retryAllLimit
-    _retryDone = 0
-    _retryRefused = 0
+    root._retryCompanies = companies
+    root._retryBudget = retryAllLimit
+    root._retryDone = 0
+    root._retryRefused = 0
     nextRetryAll()
   }
 
@@ -585,7 +610,7 @@ Item {
       return
     }
     var company = _retryCompanies[0]
-    _retryCompanies = _retryCompanies.slice(1)
+    root._retryCompanies = _retryCompanies.slice(1)
     enqueue("", "Trying again…",
             inboxArgv(["retry-all", "--company", company,
                        "--limit", String(_retryBudget), "--filter", inboxFilter]))
@@ -594,8 +619,8 @@ Item {
   function finishRetryAll() {
     var parts = ["retried " + _retryDone]
     if (_retryRefused > 0) parts.push("refused " + _retryRefused)
-    batchProgress = ""
-    actionStatus = parts.join(" · ")
+    root.batchProgress = ""
+    root.actionStatus = parts.join(" · ")
     actionStatusTimer.restart()
     settleTimer.restart()
   }
@@ -613,32 +638,32 @@ Item {
     if (parsed.progress) {
       var done = Number(parsed.progress.done || 0)
       var total = Number(parsed.progress.total || 0)
-      batchProgress = "retrying " + (done + 1) + " of " + total + "…"
-      actionStatus = batchProgress
+      root.batchProgress = "retrying " + (done + 1) + " of " + total + "…"
+      root.actionStatus = batchProgress
       return
     }
-    _result = parsed
+    root._result = parsed
   }
 
   function finishWrite(exitCode) {
-    writing = false
+    root.writing = false
     var job = _job
     var result = _result
-    _job = null
-    _result = null
+    root._job = null
+    root._result = null
 
     if (!result) {
       var complaint = String(inboxErr.text || "").split("\n")[0]
-      actionStatus = complaint !== ""
+      root.actionStatus = complaint !== ""
         ? complaint
         : "The inbox script said nothing readable (exit " + exitCode + ")."
       if (job) noteRow(job.key, actionStatus)
       actionStatusTimer.restart()
     } else if (String(result.action || "") === "retry-all") {
-      _retryDone += Number(result.retried || 0)
-      _retryRefused += Number(result.refused || 0)
-      _retryBudget -= Number(result.attempted || 0)
-      if (!result.ok && result.message) actionStatus = String(result.message)
+      root._retryDone += Number(result.retried || 0)
+      root._retryRefused += Number(result.refused || 0)
+      root._retryBudget -= Number(result.attempted || 0)
+      if (!result.ok && result.message) root.actionStatus = String(result.message)
       // Walk to the next company on the same budget, or report the total.
       if (_retryCompanies.length > 0 && _retryBudget > 0 && result.ok) {
         nextRetryAll()
@@ -646,7 +671,7 @@ Item {
       }
       finishRetryAll()
     } else if (result.ok === true) {
-      actionStatus = String(result.message || "Done")
+      root.actionStatus = String(result.message || "Done")
       if (job) noteRow(job.key, "")
       actionStatusTimer.restart()
     } else {
@@ -654,7 +679,7 @@ Item {
       // disappears into a log is a button that failed quietly.
       var message = String(result.message || "That was refused.")
       if (job) noteRow(job.key, message)
-      actionStatus = message
+      root.actionStatus = message
       actionStatusTimer.restart()
     }
 
@@ -662,39 +687,59 @@ Item {
       drainTimer.restart()
       return
     }
-    batchProgress = ""
+    root.batchProgress = ""
     // The list has changed, so stop trusting the one on screen.
     settleTimer.restart()
   }
 
   Timer {
     id: refreshTimer
-    interval: Model.refreshIntervalMs(root.refreshIntervalSec, root.panelOpen)
+    // Stopped on purpose, the closed bar only looks every few minutes for a
+    // server that runs when it should not (Model.OFF_CHECK_SEC).
+    interval: Model.refreshIntervalMs(root.refreshIntervalSec, root.panelOpen, root.instanceState)
     repeat: true
     running: root.pluginDir !== ""
     triggeredOnStart: true
     onTriggered: root.refresh()
   }
 
+  // The clock a snooze is judged against moves on each report, and this wakes
+  // the plugin once when a snooze or a focus session ends, rather than ticking
+  // the whole time.
   Timer {
-    // The clock a snooze is judged against. Ten seconds is as late as the zzz
-    // can linger after a snooze ends, and as early as nobody can tell.
-    interval: 10000
-    repeat: true
-    running: root.snooze.until > 0 || root.snooze.focusUntil > 0
-    onTriggered: root.clock = Date.now()
+    id: snoozeClock
+    repeat: false
+    onTriggered: {
+      root.clock = Date.now()
+      root.armSnoozeClock()
+    }
+  }
+
+  function armSnoozeClock() {
+    var wait = Model.snoozeWakeMs(snooze, Date.now())
+    if (wait <= 0) {
+      snoozeClock.stop()
+      return
+    }
+    snoozeClock.interval = wait
+    snoozeClock.restart()
+  }
+
+  onSnoozeChanged: armSnoozeClock()
+
+  function probeDnd() {
+    if (dndProbe.running || pluginDir === "") return
+    dndProbe.command = ["omarchy-shell", "notifications", "dndState"]
+    dndProbe.running = true
   }
 
   Timer {
+    // Only while the panel is open, where the strip and `p` read it live.
     interval: 3000
     repeat: true
-    running: true
+    running: root.pluginDir !== "" && root.panelOpen
     triggeredOnStart: true
-    onTriggered: {
-      if (dndProbe.running) return
-      dndProbe.command = ["omarchy-shell", "notifications", "dndState"]
-      dndProbe.running = true
-    }
+    onTriggered: root.probeDnd()
   }
 
   Process {
@@ -730,11 +775,11 @@ Item {
     repeat: true
     running: false
     onTriggered: {
-      ticks += 1
+      settleTimer.ticks += 1
       root.refresh()
-      if (ticks >= (root.servicePending !== "" ? 30 : 8)) {
-        ticks = 0
-        running = false
+      if (settleTimer.ticks >= (root.servicePending !== "" ? 30 : 8)) {
+        settleTimer.ticks = 0
+        settleTimer.running = false
         root.actionStatus = ""
       }
     }
@@ -780,6 +825,18 @@ Item {
       stdinEnabled: true
       onStarted: write(payload)
       onExited: destroy()
+    }
+  }
+
+  Process {
+    // The guarded automatic start. It prints `attempted` when it tried one;
+    // otherwise nothing changed and there is nothing to read again.
+    id: autoStartProcess
+    running: false
+    command: []
+    stdout: StdioCollector { id: autoStartOut; waitForEnd: true }
+    onExited: {
+      if (String(autoStartOut.text || "").indexOf("attempted") >= 0) root.refresh()
     }
   }
 
