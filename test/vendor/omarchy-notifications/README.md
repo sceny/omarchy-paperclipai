@@ -12,5 +12,8 @@ users run (CI has no Omarchy). Omarchy is MIT-licensed.
 Version: package `omarchy 4.5.0-3`, notifications plugin `2.0.0`
 (`omarchy.notifications` manifest).
 
-When Omarchy ships a new version of either file, copy it here, update this
-table, and run `node test/test_model.mjs`.
+`test/test_vendored_renderer.py` reads this table: the copies here must have
+these hashes, and so must the installed files wherever Omarchy is installed
+(the release regression runs it there, with the skip turned into a failure).
+When it fails, Omarchy shipped a new version: copy the files here, update this
+table and the version, and run `node test/test_model.mjs`.
