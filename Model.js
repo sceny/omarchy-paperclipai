@@ -26,13 +26,45 @@ var NOTIFY_ALL = "Everything"
 var INBOX_NEEDS_ME = "needs-me"
 var INBOX_ALL = "all"
 
-// "Error" means error. Without this list, `Needs-me` only told you about a
-// failure when the failure happened to also be in the attention feed.
+// "Error" means error. `Everything` names a failure as a failure, never as one
+// more thing in a "5 things need you" summary.
 var ERROR_KINDS = { failed_run: true, agent_error_alert: true, recovery_action: true }
+
+// The inbox rows that are a decision waiting on a person: an approval, a board
+// decision, a question or confirmation an agent asked in a thread, a join
+// request. These are the only rows `Needs-me` raises a toast for. Reviews,
+// blockers, budget alerts and failures stay in the panel and the bubble, and
+// reach the desktop under `Everything`.
+var DECISION_KINDS = { approval: true, decision: true, issue_thread_interaction: true, join_request: true }
 
 // Past this many fresh error rows in one poll, summarize. A watchdog looping
 // every fifteen minutes must not be able to paper the screen in toasts.
 var MAX_ERROR_TOASTS = 3
+
+// The most row keys the shell remembers as seen. A cut list cannot say a row
+// is gone, so on a busy instance new keys keep coming and none is forgotten;
+// past this many, the keys listed longest ago go first. Four times the largest
+// report the probe writes (100 inbox rows and 25 runs), so a row has to stay
+// out of several full lists before it can speak again.
+var MAX_SEEN_KEYS = 500
+
+// How often the widget reads the instance. Each read asks the server for the
+// attention feed of every company, a heavy query, so the closed bar reads it
+// once a minute; the open panel reads it at least every 20 seconds.
+var REFRESH_DEFAULT_SEC = 60
+var REFRESH_PANEL_SEC = 20
+
+function refreshIntervalMs(seconds, panelOpen) {
+  return (panelOpen ? Math.min(seconds, REFRESH_PANEL_SEC) : seconds) * 1000
+}
+
+// The inbox filter the probe is asked for. `All` costs the server a second
+// attention query per company, and only adds rows you cleared, which never
+// toast and are only drawn in the open panel. So the closed bar reads the open
+// inbox under either filter: the count is the open inbox anyway.
+function probeInboxFilter(filter, panelOpen) {
+  return panelOpen ? normalizeInboxFilter(filter) : INBOX_NEEDS_ME
+}
 
 // A report shaped like the probe's output, for before the first poll lands.
 function emptyReport() {
@@ -58,6 +90,9 @@ function emptyReport() {
     // True when a company's inbox could not be read, so the count is short of
     // the truth and the panel owes an explanation rather than a number.
     inboxStale: false,
+    // True when a company's run list could not be read: `working` and `moving`
+    // are short of the truth.
+    runsStale: false,
     companies: [],
     needs: [],
     moving: [],
@@ -91,7 +126,7 @@ function notificationLabel(level) {
   var mode = normalizeNotifyLevel(level)
   if (mode === NOTIFY_OFF) return "notifications off"
   if (mode === NOTIFY_ALL) return "notify: everything"
-  return "notify: needs me & errors"
+  return "notify: decisions"
 }
 
 function inboxFilterLabel(filter) {
@@ -100,6 +135,20 @@ function inboxFilterLabel(filter) {
 
 function isErrorKind(kind) {
   return ERROR_KINDS[String(kind || "")] === true
+}
+
+function isDecisionKind(kind) {
+  return DECISION_KINDS[String(kind || "")] === true
+}
+
+// How many pending decisions the whole feed holds, from the server's counts by
+// kind, so rows past the listed page are counted too.
+function decisionCount(report) {
+  var counts = report && report.inboxCounts
+  if (!counts || typeof counts !== "object") return 0
+  var total = 0
+  for (var kind in DECISION_KINDS) total += toCount(counts[kind])
+  return total
 }
 
 function parseReport(raw) {
@@ -160,6 +209,7 @@ function asRows(value) {
       actionId: String(row.actionId || ""),
       snoozedUntil: String(row.snoozedUntil || ""),
       hidden: row.hidden === true,
+      activityMs: asMillis(row.activityMs),
       // A single row is a group of one, so the panel has one row shape only.
       count: 1,
       members: null
@@ -200,6 +250,19 @@ function groupRows(rows) {
     if (!existing.ago && row.ago) existing.ago = row.ago
   }
   return out
+}
+
+// How many open rows a grouped list holds. A row you cleared, listed under
+// the `All` filter, is not open and is not in the count it is set against.
+function openListed(groups) {
+  var total = 0
+  for (var i = 0; i < (groups || []).length; i++) {
+    var members = groups[i].members || [groups[i]]
+    for (var j = 0; j < members.length; j++) {
+      if (members[j].hidden !== true) total++
+    }
+  }
+  return total
 }
 
 // How many open rows the panel's list does not reach. Named rather than
@@ -470,6 +533,9 @@ function primaryAction(report, pending) {
   if (state === "probe-failed") {
     return { id: "doctor", label: "Fix it with your agent", detail: "The status probe itself failed" }
   }
+  // The address is not Paperclip's: nothing that opens or creates something
+  // there is offered. The problem line is the only thing to read.
+  if (state === "untrusted-listener") return null
   if (!report.webapp || !report.webapp.installed) {
     return { id: "webapp", label: "Create the web app", detail: "Add Paperclip to the app launcher" }
   }
@@ -562,11 +628,17 @@ function settlePending(pending, report) {
 //                   record that, do not start it.
 //   "start":        ask the service script to start it; the script is the one
 //                   that checks the marker, the lock and the ten-minute rule.
+//   "mark-running": it answers and did not before (a start from a terminal,
+//                   or the first look), so any recorded stop is over; a later
+//                   crash is then started again.
 // A unit that is starting, stopping or running without answering is in
 // transition and gets neither. A failed unit is a crash, not a stop.
 function autoStartStep(wasUp, report, autoStart, busy) {
   var up = !!report && report.reachable === true
   var keep = wasUp === true || up
+  if (up && wasUp !== true && busy !== true && (report.service || {}).installed === true) {
+    return { action: "mark-running", wasUp: true }
+  }
   if (!report || busy === true || String(report.state) !== "stopped") return { action: "", wasUp: keep }
   var service = report.service || {}
   if (service.installed !== true) return { action: "", wasUp: keep }
@@ -727,9 +799,23 @@ function quietState(snooze, omarchyDnd, now) {
 
 // Said once when a timed snooze runs out by itself and rows are waiting. The
 // backlog is never replayed: one line, one click, then the panel is the list.
+// `Needs-me` counts only the decisions, the same rows it would have toasted.
 function wakeNotification(report, level) {
-  if (normalizeNotifyLevel(level) === NOTIFY_OFF) return null
-  var total = report ? (toCount(report.inboxTotal) || toCount(report.attention)) : 0
+  var mode = normalizeNotifyLevel(level)
+  if (mode === NOTIFY_OFF || !report) return null
+  if (mode === NOTIFY_NEEDED) {
+    var decisions = decisionCount(report)
+    if (decisions === 0) return null
+    return {
+      key: "snooze:over",
+      urgency: "normal",
+      glyph: GLYPH_PAPERCLIP,
+      summary: "Snooze is over",
+      body: decisions === 1 ? "1 decision waits for you." : decisions + " decisions wait for you.",
+      action: "open"
+    }
+  }
+  var total = toCount(report.inboxTotal) || toCount(report.attention)
   if (total === 0) return null
   return {
     key: "snooze:over",
@@ -741,9 +827,11 @@ function wakeNotification(report, level) {
   }
 }
 
-function keysOf(rows) {
+// Each key maps to the list it came from, so pruning can ask whether that
+// list was whole.
+function keysOf(rows, list) {
   var out = {}
-  for (var i = 0; i < (rows || []).length; i++) out[rows[i].key] = true
+  for (var i = 0; i < (rows || []).length; i++) out[rows[i].key] = list || true
   return out
 }
 
@@ -756,21 +844,30 @@ function severityUrgency(severity) {
 //
 // `seen` is the set of row keys already announced, so a restart of the shell
 // does not replay a backlog: the caller seeds it from the first report and
-// passes it back on every call. Returns { notifications: [...], seen: {...} }.
-function diffNotifications(previous, next, level, seen) {
-  var out = { notifications: [], seen: seen || {} }
+// passes it back on every call.
+//
+// `since` covers the rows the first report did not list: the bar's short list
+// holds twenty, and the rest of a longer inbox first shows when the panel
+// opens. Until a report lists the whole inbox, a row nobody saw that last moved
+// before the session began was waiting all along, and is marked seen without a
+// toast. The caller passes back what the last call returned.
+// Returns { notifications: [...], seen: {...}, since: ms }.
+function diffNotifications(previous, next, level, seen, since) {
+  var out = { notifications: [], seen: seen || {}, since: asMillis(since) }
   if (!next) return out
   var mode = normalizeNotifyLevel(level)
-  if (mode === NOTIFY_OFF) return out
+  // Off says nothing and still marks what it saw as seen, as a snoozed plugin
+  // does, so turning notifications back on is never a replay of the meantime.
+  if (mode === NOTIFY_OFF) return markSeen(out, next, !!previous)
 
   // First report of the session: remember what is already waiting, say nothing.
-  if (!previous) {
-    out.seen = mergeKeys(out.seen, keysOf(next.needs))
-    out.seen = mergeKeys(out.seen, keysOf(next.moving))
-    return out
-  }
+  if (!previous) return markSeen(out, next, false)
 
-  if (previous.reachable && !next.reachable) {
+  // `Needs-me` is pending decisions and nothing else. The instance's own state
+  // shows on the bar icon; a toast for it is `Everything`'s.
+  var all = mode === NOTIFY_ALL
+
+  if (previous.reachable && !next.reachable && all) {
     out.notifications.push({
       key: "instance:stopped",
       urgency: "critical",
@@ -779,7 +876,7 @@ function diffNotifications(previous, next, level, seen) {
       body: "Nothing is answering on " + String(next.apiBase || "the instance") + ".",
       action: "doctor"
     })
-  } else if (!previous.reachable && next.reachable && mode === NOTIFY_ALL) {
+  } else if (!previous.reachable && next.reachable && all) {
     out.notifications.push({
       key: "instance:started",
       urgency: "low",
@@ -790,7 +887,7 @@ function diffNotifications(previous, next, level, seen) {
     })
   }
 
-  if (next.state === "not-installed" && previous.state !== "not-installed") {
+  if (all && next.state === "not-installed" && previous.state !== "not-installed") {
     out.notifications.push({
       key: "instance:not-installed",
       urgency: "normal",
@@ -801,16 +898,22 @@ function diffNotifications(previous, next, level, seen) {
     })
   }
 
-  // Errors and decisions are separated here, not because they deserve
-  // different urgency, but because "needs me & errors" has to mean both. An
-  // error folded into a "5 things need you" summary is an error you did not
-  // hear about.
+  // Errors and the rest are separated under `Everything`, not because they
+  // deserve different urgency, but because an error folded into a "5 things
+  // need you" summary is an error you did not hear about. Under `Needs-me` only
+  // the decisions are fresh; every other row is still marked seen below, so
+  // moving to `Everything` later does not replay it.
   var freshErrors = []
   var freshDecisions = []
+  // A row you cleared is not shown, whatever the level. The `All` inbox filter
+  // lists it so it can be found, never so it can toast; it stays unseen, so a
+  // row that comes back is one toast. A snoozed row is never in the report.
   for (var i = 0; i < next.needs.length; i++) {
     var row = next.needs[i]
-    if (out.seen[row.key]) continue
-    if (isErrorKind(row.kind) || row.isError === true) freshErrors.push(row)
+    if (row.hidden === true || out.seen[row.key] || waitedSince(row, out.since)) continue
+    if (!all) {
+      if (isDecisionKind(row.kind)) freshDecisions.push(row)
+    } else if (isErrorKind(row.kind) || row.isError === true) freshErrors.push(row)
     else freshDecisions.push(row)
   }
 
@@ -846,7 +949,7 @@ function diffNotifications(previous, next, level, seen) {
       key: "needs:batch:" + freshDecisions.length,
       urgency: "normal",
       glyph: GLYPH_PAPERCLIP,
-      summary: freshDecisions.length + " things need you",
+      summary: freshDecisions.length + (all ? " things need you" : " decisions wait for you"),
       body: "Open Paperclip to work through them.",
       action: "open"
     })
@@ -864,7 +967,7 @@ function diffNotifications(previous, next, level, seen) {
     }
   }
 
-  if (mode === NOTIFY_ALL) {
+  if (all) {
     for (var k = 0; k < next.moving.length; k++) {
       var run = next.moving[k]
       if (out.seen[run.key]) continue
@@ -880,10 +983,47 @@ function diffNotifications(previous, next, level, seen) {
     }
   }
 
-  out.seen = mergeKeys(out.seen, keysOf(next.needs))
-  out.seen = mergeKeys(out.seen, keysOf(next.moving))
-  out.seen = pruneKeys(out.seen, next)
+  return markSeen(out, next, true)
+}
+
+// Remembers every row of `next` in `out.seen`; `prune` forgets the rows that
+// are gone, which only a report after a first one can tell. The map never holds
+// more than MAX_SEEN_KEYS keys, however long the shell runs.
+function markSeen(out, next, prune) {
+  out.seen = rememberKeys(out.seen, mergeKeys(keysOf(next.needs, "needs"), keysOf(next.moving, "moving")))
+  out.seen = forgetHidden(prune ? pruneKeys(out.seen, next) : out.seen, next)
+  out.seen = boundKeys(out.seen, MAX_SEEN_KEYS)
+  // The first report starts the cover for the rows it did not list. Once one
+  // report has listed every row, every row waiting at the start has been seen,
+  // and anything after that is news however old its time.
+  if (listsEveryRow(next, next.needs, next.inboxTotal, next.inboxStale)) out.since = 0
+  else if (!prune) out.since = asMillis(Date.parse(String(next.generatedAt || "")))
   return out
+}
+
+// A row is news only when its time says it moved after the session began; one
+// with no time cannot show that, so it is counted as waiting. A row whose
+// Paperclip snooze began before the start and ends while the cover holds keeps
+// its old time, so it stays quiet too, as a cut list already left it.
+function waitedSince(row, since) {
+  return since > 0 && !(row.activityMs > since)
+}
+
+// Whether a report's list holds every row there is, so a key missing from it
+// means the row is gone. A stopped instance, a missing token or an inbox that
+// could not be read lists nothing, or less than there is; so does a list cut
+// to the bar's few rows while the count says more, and a list whose request
+// failed (`stale`: the probe read it as empty). Forgetting on such a report
+// toasts every row again on the next one that lists them. The count is the
+// open inbox, so the cleared rows the `All` filter lists are not set against it.
+function listsEveryRow(report, rows, count, stale) {
+  if (!report || report.reachable !== true) return false
+  if (report.authRequired === true || stale === true) return false
+  var open = 0
+  for (var i = 0; i < (rows || []).length; i++) {
+    if (rows[i].hidden !== true) open++
+  }
+  return open >= toCount(count)
 }
 
 // Text from the instance reaches `omarchy-notification-send` as a positional.
@@ -897,19 +1037,36 @@ function neutralizeOption(text) {
   return /^\s*-/.test(s) ? WORD_JOINER + s : s
 }
 
-// The shell draws a notification body as StyledText, so markup in it is markup.
-function escapeMarkup(text) {
+// Omarchy's daemon does not draw a body as it was sent. Its Markup.render
+// decodes entities up to three times, escapes, puts back b i u s em strong br
+// and <a href>, then makes every bare http(s) url a link, and Toast.qml draws
+// that as StyledText. An escape of ours is decoded before it can hold, however
+// many times it is applied. So the body carries nothing that can become a tag
+// or an entity: < and > become look-alikes (U+2039, U+203A), and a word joiner
+// after each & keeps any entity pattern from reading through it, so the & is
+// drawn as written.
+function inertMarkup(text) {
   return String(text === undefined || text === null ? "" : text)
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/&/g, "&" + WORD_JOINER).replace(/</g, "\u2039").replace(/>/g, "\u203a")
 }
 
-// The summary is drawn as plain text; the body is not.
+// The daemon turns "scheme://" into a link in the body, and Detect.js takes the
+// first http(s) url of summary or body as the card's link, opened on a click
+// that has no command of its own. A word joiner after the colon prints as
+// nothing and no url pattern reads through it.
+function inertUrls(text) {
+  return String(text === undefined || text === null ? "" : text)
+    .replace(/:(?=\s*[\/\\])/g, ":" + WORD_JOINER)
+}
+
+// The summary is drawn as plain text, so only its urls are broken; the body
+// passes through the daemon's renderer.
 function notificationSummary(text) {
-  return neutralizeOption(text)
+  return neutralizeOption(inertUrls(text))
 }
 
 function notificationBody(text) {
-  return neutralizeOption(escapeMarkup(text))
+  return neutralizeOption(inertUrls(inertMarkup(text)))
 }
 
 // What `bin/omarchy-paperclip-notify` reads from stdin. The words never go on a
@@ -929,17 +1086,65 @@ function notificationRequest(item, appName, fallbackGlyph, exec) {
 
 function mergeKeys(seen, keys) {
   var out = {}
-  for (var a in seen) out[a] = true
-  for (var b in keys) out[b] = true
+  for (var a in seen) out[a] = seen[a]
+  for (var b in keys) out[b] = keys[b]
   return out
 }
 
+// Each seen key holds the list it came from and the poll that last listed it
+// (`at`, one more than the newest before), so `boundKeys` can tell which keys
+// went unlisted longest. Object order is no guide: a key that looks like a
+// number sorts first.
+function rememberKeys(seen, listed) {
+  var out = {}
+  var tick = 0
+  for (var a in seen) {
+    out[a] = seen[a]
+    if (seenAt(seen[a]) > tick) tick = seenAt(seen[a])
+  }
+  tick++
+  for (var b in listed) out[b] = { list: listed[b], at: tick }
+  return out
+}
+
+function seenAt(entry) {
+  return entry && typeof entry.at === "number" ? entry.at : 0
+}
+
+// Keeps the `max` keys listed most recently and drops the rest.
+function boundKeys(seen, max) {
+  var keys = Object.keys(seen)
+  if (keys.length <= max) return seen
+  keys.sort(function (a, b) { return seenAt(seen[b]) - seenAt(seen[a]) })
+  var out = {}
+  for (var i = 0; i < max; i++) out[keys[i]] = seen[keys[i]]
+  return out
+}
+
+// A cleared row is never counted as seen: when it comes back it is news
+// again, under either inbox filter.
+function forgetHidden(seen, report) {
+  for (var i = 0; i < report.needs.length; i++) {
+    if (report.needs[i].hidden === true) delete seen[report.needs[i].key]
+  }
+  return seen
+}
+
 // Forget rows that are gone, so the same task notifies again if it comes back.
+// Only a list that holds every row can say a row is gone (`listsEveryRow`);
+// otherwise each key it does not list is kept.
 function pruneKeys(seen, report) {
-  var live = mergeKeys(keysOf(report.needs), keysOf(report.moving))
+  var needs = keysOf(report.needs)
+  var moving = keysOf(report.moving)
+  var needsWhole = listsEveryRow(report, report.needs, report.inboxTotal, report.inboxStale)
+  var movingWhole = listsEveryRow(report, report.moving, report.working, report.runsStale)
   var out = {}
   for (var key in seen) {
-    if (live[key]) out[key] = true
+    var list = seen[key] && seen[key].list
+    var whole = list === "needs" ? needsWhole
+              : list === "moving" ? movingWhole
+              : needsWhole && movingWhole
+    if (needs[key] || moving[key] || !whole) out[key] = seen[key]
   }
   return out
 }
@@ -957,6 +1162,7 @@ if (typeof module !== "undefined" && module.exports) {
     NOTIFY_OFF: NOTIFY_OFF,
     NOTIFY_NEEDED: NOTIFY_NEEDED,
     NOTIFY_ALL: NOTIFY_ALL,
+    MAX_SEEN_KEYS: MAX_SEEN_KEYS,
     INBOX_NEEDS_ME: INBOX_NEEDS_ME,
     INBOX_ALL: INBOX_ALL,
     emptyReport: emptyReport,
@@ -967,9 +1173,12 @@ if (typeof module !== "undefined" && module.exports) {
     notificationLabel: notificationLabel,
     inboxFilterLabel: inboxFilterLabel,
     isErrorKind: isErrorKind,
+    isDecisionKind: isDecisionKind,
+    decisionCount: decisionCount,
     rowLabel: rowLabel,
     errorSummary: errorSummary,
     groupRows: groupRows,
+    openListed: openListed,
     moreWaiting: moreWaiting,
     TILE_ATTENTION: TILE_ATTENTION,
     TILE_WORKING: TILE_WORKING,
@@ -991,13 +1200,18 @@ if (typeof module !== "undefined" && module.exports) {
     hintKeys: hintKeys,
     primaryAction: primaryAction,
     SERVICE_PENDING_MS: SERVICE_PENDING_MS,
+    REFRESH_DEFAULT_SEC: REFRESH_DEFAULT_SEC,
+    REFRESH_PANEL_SEC: REFRESH_PANEL_SEC,
+    refreshIntervalMs: refreshIntervalMs,
+    probeInboxFilter: probeInboxFilter,
     serviceControl: serviceControl,
     settlePending: settlePending,
     autoStartStep: autoStartStep,
     stopConfirmText: stopConfirmText,
     diffNotifications: diffNotifications,
     neutralizeOption: neutralizeOption,
-    escapeMarkup: escapeMarkup,
+    inertMarkup: inertMarkup,
+    inertUrls: inertUrls,
     notificationSummary: notificationSummary,
     notificationBody: notificationBody,
     notificationRequest: notificationRequest,

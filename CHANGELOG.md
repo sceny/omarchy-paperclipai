@@ -6,6 +6,118 @@ Each version, newest first, grouped by what it touches. `omarchy plugin
 update sceny.paperclipai` brings the latest; each is a tag (`vX.Y.Z`) and a
 GitHub release with these notes.
 
+## 0.3.1 — 2026-11-27
+
+### Highlights
+
+- **Quieter on a busy instance**: the widget reads Paperclip once a minute
+  (every 20 seconds with the panel open), and the closed bar asks for the
+  open inbox only.
+- **Toasts only for what is new and needs you**: `Needs-me` raises a toast
+  for pending decisions alone, and an outage, turning notifications back on,
+  opening the panel or a row snoozed in Paperclip no longer replays the inbox.
+- **Hardening**: a whole answer from the instance has a deadline, ids and
+  urls are checked before they are used, and the status report stays small
+  whatever the instance sends.
+
+### Fixes
+
+- **Turning notifications back on no longer replays the meantime.** What
+  arrived while *Desktop notifications* was `Off` is marked seen, as it is
+  while the plugin is snoozed, so switching to `Needs-me` or `Everything`
+  raises a toast only for what arrives after.
+- **Opening the panel no longer toasts rows that were already waiting**: with
+  more than 20 rows in the inbox, the first open listed the rest and raised
+  "N things need you" for them. A row the widget never listed now toasts only
+  if it moved after the shell started (#127).
+- **A row snoozed in Paperclip stays out of the plugin** until its snooze ends:
+  it is not listed, counted or toasted, under either inbox filter, and Retry
+  all leaves it alone. The `All` filter now adds only the rows you cleared;
+  they raise no toast and are not in the bar's count. A row whose snooze ran
+  out, or that moved after you cleared it, is open again and toasts once.
+- **A short outage no longer replays the inbox as toasts**: when Paperclip
+  stopped answering for one poll, the next answer raised a toast for every row
+  again. Now nothing is replayed; at `Everything` only the stop and the start
+  are announced. The same holds for a missing token, an inbox or run list the
+  instance did not send, and closing the panel.
+- **A slow answer no longer holds the probe**: the request timeout (6 seconds
+  by default) now bounds the whole answer, connection and body together. A
+  listener that sent a byte every few seconds kept one read going for as long
+  as it liked.
+- **No *Create the web app* at an address that is not your Paperclip**: when
+  another program holds Paperclip's address, the panel shows the problem and
+  offers nothing that opens or creates something there.
+- **The browser starts with your session's umask**: a page or task opened
+  from the panel started the browser with the plugin's own `077`, so its
+  downloads and profile files were readable by you alone. The plugin's own
+  files stay private.
+- **Keep Paperclip running restarts a crash after a start from a terminal**:
+  a stop recorded earlier now ends when the plugin sees Paperclip answering
+  again, however it was started. Until now `systemctl --user start` from a
+  terminal left the stop in place, and a later crash was not restarted until
+  the shell restarted.
+
+### Security
+
+- **A url with a control character in it is not opened**: a newline, tab or
+  other control character after the instance's address is refused before the
+  browser sees it.
+- **An id goes into a request only in the server's own shape**: a company,
+  agent or task id holding `/`, `?`, `#`, `..` or any other character outside
+  letters, digits, `-` and `_` is refused before anything is sent, so a
+  request cannot reach another endpoint of the instance.
+- **The status report stays small whatever the instance answers**: every
+  name is cut at 80 characters, and an id, key or link longer than its limit
+  is left out rather than passed on. A report with thousands of rows or
+  megabyte names is at most the capped rows of short text.
+- **A toast shows the instance's words as written**: Omarchy draws a toast
+  body with some formatting and turns addresses into links, so the plugin now
+  shows `<` and `>` from the instance as `‹` and `›`, keeps `&` as written,
+  and an address
+  in a toast is text, not a link. A click on the toast still opens the row in
+  Paperclip.
+
+### Upgrading
+
+- **The widget reads Paperclip once a minute** (was every 20 seconds), and
+  at least every 20 seconds while the panel is open (was 10). Each read asks
+  the server for every company's inbox, which is heavy on a busy instance.
+  The new default applies only where *Refresh interval* was never set; an
+  interval you chose is kept. An action you take still refreshes the panel
+  right after it. With the panel closed, the `All` filter reads only the open
+  inbox, one query per company: the rows you cleared are fetched when the
+  panel opens.
+- **Desktop notifications at `Needs-me` are for pending decisions only**: an
+  approval, a question or confirmation an agent asked, a join request. Reviews,
+  blockers, budget alerts, failed runs and the instance stopping no longer
+  raise a toast at this level; they stay in the panel and the bar count, and
+  `Everything` still announces them. The stored setting is unchanged.
+
+### Issues
+
+- [#120](https://github.com/sceny/omarchy-paperclipai/issues/120) Notifications: Needs-me should toast pending decisions only
+- [#123](https://github.com/sceny/omarchy-paperclipai/issues/123) Notifications: a moment's outage replays every inbox row as a toast
+- [#124](https://github.com/sceny/omarchy-paperclipai/issues/124), [#130](https://github.com/sceny/omarchy-paperclipai/issues/130) The snooze-over count and the bar's count under the All filter include snoozed and cleared rows
+- [#126](https://github.com/sceny/omarchy-paperclipai/issues/126) Turning notifications back on replays what arrived while they were Off
+- [#127](https://github.com/sceny/omarchy-paperclipai/issues/127) Opening the panel for the first time toasts the rows past the bar's short list
+- [#132](https://github.com/sceny/omarchy-paperclipai/issues/132), [#134](https://github.com/sceny/omarchy-paperclipai/issues/134) Read the attention feed less often, and once per company under either filter
+- [#27](https://github.com/sceny/omarchy-paperclipai/issues/27), [#26](https://github.com/sceny/omarchy-paperclipai/issues/26), [#28](https://github.com/sceny/omarchy-paperclipai/issues/28), [#68](https://github.com/sceny/omarchy-paperclipai/issues/68) Probe deadline, no web app at an untrusted address, the browser's umask, the stop marker after a start from a terminal
+- [#21](https://github.com/sceny/omarchy-paperclipai/issues/21), [#46](https://github.com/sceny/omarchy-paperclipai/issues/46), [#45](https://github.com/sceny/omarchy-paperclipai/issues/45) Hardening: control characters in urls, ids in request paths, a bounded status report
+- [#19](https://github.com/sceny/omarchy-paperclipai/issues/19) Demo data cannot show a running agent or a two-digit count
+- [#30](https://github.com/sceny/omarchy-paperclipai/issues/30), [#44](https://github.com/sceny/omarchy-paperclipai/issues/44), [#49](https://github.com/sceny/omarchy-paperclipai/issues/49), [#57](https://github.com/sceny/omarchy-paperclipai/issues/57), [#58](https://github.com/sceny/omarchy-paperclipai/issues/58), [#59](https://github.com/sceny/omarchy-paperclipai/issues/59) Rig, release and CI gaps: the release-prepare docstring, a test over every workflow, the hidden test setup, `install` and `check`, bounded seed lookups
+- [#99](https://github.com/sceny/omarchy-paperclipai/issues/99), [#131](https://github.com/sceny/omarchy-paperclipai/issues/131) Regression and self-test rows that could not fail, or failed once
+- [#100](https://github.com/sceny/omarchy-paperclipai/issues/100), [#107](https://github.com/sceny/omarchy-paperclipai/issues/107) The process-list check: more tools, argv lists and prefix commands
+- [#101](https://github.com/sceny/omarchy-paperclipai/issues/101), [#103](https://github.com/sceny/omarchy-paperclipai/issues/103), [#65](https://github.com/sceny/omarchy-paperclipai/issues/65), [#108](https://github.com/sceny/omarchy-paperclipai/issues/108), [#110](https://github.com/sceny/omarchy-paperclipai/issues/110), [#137](https://github.com/sceny/omarchy-paperclipai/issues/137) The `public-text` check: stated gaps, its concurrency group, its rules, drift from Devices, and its runs on `develop`
+- [#139](https://github.com/sceny/omarchy-paperclipai/issues/139), [#148](https://github.com/sceny/omarchy-paperclipai/issues/148), [#149](https://github.com/sceny/omarchy-paperclipai/issues/149) develop-notice: a merge-queue push assigns its notice
+
+### Pull requests without an issue
+
+- [#155](https://github.com/sceny/omarchy-paperclipai/pull/155) Notifications: the instance's words in a toast body as written
+- [#125](https://github.com/sceny/omarchy-paperclipai/pull/125) Notifications: a row snoozed in Paperclip stays out of the plugin
+- [#113](https://github.com/sceny/omarchy-paperclipai/pull/113) follow-develop: report a plugin folder skipped for more than a day
+- [#97](https://github.com/sceny/omarchy-paperclipai/pull/97), [#111](https://github.com/sceny/omarchy-paperclipai/pull/111), [#118](https://github.com/sceny/omarchy-paperclipai/pull/118), [#122](https://github.com/sceny/omarchy-paperclipai/pull/122), [#142](https://github.com/sceny/omarchy-paperclipai/pull/142) Releasing: the reviewer, the release head, the owner's folder, bringing `develop` level with `main`
+- [#106](https://github.com/sceny/omarchy-paperclipai/pull/106), [#112](https://github.com/sceny/omarchy-paperclipai/pull/112), [#116](https://github.com/sceny/omarchy-paperclipai/pull/116), [#143](https://github.com/sceny/omarchy-paperclipai/pull/143), [#144](https://github.com/sceny/omarchy-paperclipai/pull/144), [#147](https://github.com/sceny/omarchy-paperclipai/pull/147), [#152](https://github.com/sceny/omarchy-paperclipai/pull/152) The `public-text` and develop-notice checks, and the rig's pipe into `grep -q`
+
 ## 0.3.0 — 2026-11-05
 
 ### Highlights

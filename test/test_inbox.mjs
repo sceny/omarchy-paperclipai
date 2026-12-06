@@ -282,6 +282,95 @@ await group("an instance that is not answering is a sentence, not a crash", asyn
   assert.ok(result.message.length > 0)
 })
 
+// ------------------------------------------------------------ the skip report
+
+const SINCE = "2026-11-08T10:00:00Z"
+
+function reportSkip(stateHome, stdinText, ...args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn("python3", [script, "report-skip", ...args, "--api-base", base, "--timeout", "5"],
+                        { stdio: ["pipe", "pipe", "pipe"],
+                          env: { ...process.env, XDG_STATE_HOME: stateHome } })
+    let out = ""
+    let err = ""
+    child.stdout.on("data", (chunk) => { out += chunk })
+    child.stderr.on("data", (chunk) => { err += chunk })
+    child.on("error", reject)
+    child.on("close", (code) => {
+      try {
+        const lines = out.split("\n").filter((line) => line.trim() !== "")
+        resolve({ code: code, last: JSON.parse(lines[lines.length - 1]), stderr: err })
+      } catch {
+        reject(new Error("unparseable output: " + out + err))
+      }
+    })
+    child.stdin.end(stdinText)
+  })
+}
+
+function skipStateHome(target) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-state-"))
+  if (target) {
+    const dir = path.join(home, "omarchy", "paperclipai")
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, "skip-report.json"), JSON.stringify(target))
+  }
+  return home
+}
+
+const ISSUES = "POST /api/companies/" + COMPANY + "/issues"
+
+await group("a skip with no owner set on this machine files nothing", async () => {
+  routes[ISSUES] = { status: 201, body: { id: "issue-1" } }
+  const home = skipStateHome(null)
+  const result = await reportSkip(home, "on 'detached HEAD', not develop",
+                                  "--plugin", "sceny.devices", "--since", SINCE)
+  assert.equal(result.last.ok, false)
+  assert.equal(seen.length, 0)
+  fs.rmSync(home, { recursive: true, force: true })
+})
+
+await group("a skip files one task for the plugin line, with the plugin, the start and the reason", async () => {
+  routes[ISSUES] = { status: 201, body: { id: "issue-1", identifier: "SCE-1" } }
+  const home = skipStateHome({ companyId: COMPANY, assigneeAgentId: "agent-omar" })
+  const result = await reportSkip(home, "on 'detached HEAD', not develop\n",
+                                  "--plugin", "sceny.devices", "--since", SINCE)
+  assert.equal(result.last.ok, true)
+  assert.equal(seen.length, 1)
+  const body = seen[0].body
+  assert.equal(body.assigneeAgentId, "agent-omar")
+  assert.equal(body.status, "todo")
+  assert.ok(body.title.indexOf("sceny.devices") >= 0)
+  assert.ok(body.description.indexOf(SINCE) >= 0)
+  assert.ok(body.description.indexOf("Reason: on 'detached HEAD', not develop") >= 0)
+  fs.rmSync(home, { recursive: true, force: true })
+})
+
+await group("a skip with a malformed plugin id or start time is refused before any call", async () => {
+  routes[ISSUES] = { status: 201, body: { id: "issue-1" } }
+  const home = skipStateHome({ companyId: COMPANY, assigneeAgentId: "agent-omar" })
+  const bad = [
+    ["--plugin", "Bad Plugin", "--since", SINCE],
+    ["--plugin", "sceny.devices", "--since", "yesterday"],
+  ]
+  for (const args of bad) {
+    const result = await reportSkip(home, "reason", ...args)
+    assert.equal(result.last.ok, false)
+  }
+  assert.equal(seen.length, 0)
+  fs.rmSync(home, { recursive: true, force: true })
+})
+
+await group("a refused skip report says so, with the server's words", async () => {
+  routes[ISSUES] = { status: 403, body: { error: "Board access required" } }
+  const home = skipStateHome({ companyId: COMPANY, assigneeAgentId: "agent-omar" })
+  const result = await reportSkip(home, "reason", "--plugin", "sceny.devices", "--since", SINCE)
+  assert.equal(result.last.ok, false)
+  assert.equal(result.last.status, 403)
+  assert.ok(result.last.message.indexOf("Board access required") >= 0)
+  fs.rmSync(home, { recursive: true, force: true })
+})
+
 // --------------------------------------------------------------- the batch
 
 await group("retry all is capped, sequential, and counts both halves", async () => {
@@ -335,6 +424,17 @@ await group("retry all follows the filter it was given", async () => {
   assert.ok(seen[0].url.indexOf("includeDismissed=true") > 0,
             "the All filter has to read the same list the panel shows")
   assert.ok(seen[0].url.indexOf("sort=decide") > 0, "and in the same order")
+})
+
+await group("retry all under All leaves a snoozed failure alone", async () => {
+  const snoozed = failedRunItem(2)
+  snoozed.dismissal = { kind: "snooze", snoozedUntil: new Date(Date.now() + 3600000).toISOString(), isActive: true }
+  routes["GET /api/companies/" + COMPANY + "/attention"] = attentionFeed([failedRunItem(1), snoozed])
+  routes["POST /api/agents/agent-1/wakeup"] = { status: 202, body: { status: "queued" } }
+  routes["POST /api/agents/agent-2/wakeup"] = { status: 202, body: { status: "queued" } }
+  const result = await run("retry-all", "--company", COMPANY, "--filter", "all")
+  assert.equal(result.last.attempted, 1, "the panel does not list it, so it is not repeated")
+  assert.deepEqual(seen.filter((r) => r.method === "POST").map((r) => r.url), ["/api/agents/agent-1/wakeup"])
 })
 
 // ------------------------------------------------------------ the backlog
@@ -450,44 +550,101 @@ await group("the probe counts the whole inbox, never the desk badge", async () =
   assert.equal(review.itemKey, "attention:review:iss-1")
 })
 
-await group("the probe's All filter asks for what was snoozed or cleared", async () => {
+// The shape the real server sends (seen on the rig): the snooze lives inside
+// the dismissal, and the top-level snoozedUntil is null.
+function snoozedReview(id, title) {
+  return {
+    sourceKind: "review",
+    subject: { kind: "issue", id: id, identifier: "SCE-1", title: title },
+    dismissalKey: "attention:review:" + id,
+    snoozedUntil: null,
+    dismissal: { kind: "snooze", snoozedUntil: new Date(Date.now() + 3600000).toISOString(), isActive: true }
+  }
+}
+
+function clearedReview(id, title) {
+  return {
+    sourceKind: "review",
+    subject: { kind: "issue", id: id, identifier: "SCE-2", title: title },
+    dismissalKey: "attention:review:" + id,
+    dismissal: { kind: "dismiss", dismissedAt: new Date().toISOString(), isActive: true }
+  }
+}
+
+function openReview(id, title) {
+  return {
+    sourceKind: "review",
+    subject: { kind: "issue", id: id, identifier: "SCE-3", title: title },
+    dismissalKey: "attention:review:" + id
+  }
+}
+
+await group("a row snoozed in Paperclip is not listed or counted, under either filter", async () => {
   routes["GET /api/health"] = { status: 200, body: { status: "ok" } }
   routes["GET /api/companies"] = {
     status: 200, body: { companies: [{ id: COMPANY, name: "Sceny" }] }
   }
   routes["GET /api/companies/" + COMPANY + "/heartbeat-runs"] = { status: 200, body: { runs: [] } }
-  routes["GET /api/companies/" + COMPANY + "/attention"] = {
-    status: 200,
-    body: {
-      totalCount: 1,
-      countsBySourceKind: {},
-      items: [{
-        sourceKind: "review",
-        subject: { kind: "issue", id: "iss-2", identifier: "SCE-1", title: "Snoozed one" },
-        dismissalKey: "attention:review:iss-2",
-        // The shape the real server sends (seen on the rig): the snooze lives
-        // inside the dismissal, and the top-level snoozedUntil is null.
-        snoozedUntil: null,
-        dismissal: {
-          kind: "snooze",
-          snoozedUntil: new Date(Date.now() + 3600000).toISOString(),
-          isActive: true
-        }
-      }]
-    }
-  }
+  // The server's two answers: the open inbox, and the feed with what you hid.
+  routes["GET /api/companies/" + COMPANY + "/attention"] = (request) =>
+    request.url.indexOf("includeDismissed=true") > 0
+      ? { status: 200, body: { totalCount: 3, countsBySourceKind: { review: 3 },
+                               items: [snoozedReview("iss-2", "Snoozed one"),
+                                       openReview("iss-3", "Open one"),
+                                       clearedReview("iss-4", "Cleared one")] } }
+      : { status: 200, body: { totalCount: 1, countsBySourceKind: { review: 1 },
+                               items: [openReview("iss-3", "Open one")] } }
 
   const needsMe = await runProbe()
-  assert.ok(seen[2].url.indexOf("includeDismissed") < 0, "the open inbox asks for the open inbox")
+  assert.ok(seen.every((r) => r.url.indexOf("includeDismissed") < 0), "the open inbox asks for the open inbox")
+  // One attention query per company: the closed bar asks for this filter
+  // under either setting (Model.probeInboxFilter).
+  assert.equal(seen.filter((r) => r.url.indexOf("/attention") > 0).length, 1)
   assert.equal(needsMe.inboxFilter, "needs-me")
+  assert.deepEqual(needsMe.needs.map((r) => r.title), ["Open one"])
 
   seen = []
   const all = await runProbe("--inbox-filter", "all")
   assert.equal(all.inboxFilter, "all")
   assert.ok(seen.some((r) => r.url.indexOf("includeDismissed=true") > 0))
-  // A hidden row says it is hidden, so clearing one by mistake is findable.
-  assert.equal(all.needs[0].hidden, true)
-  assert.ok(all.needs[0].snoozedUntil.length > 0)
+  // What you cleared is listed, so clearing one by mistake is findable; what
+  // you snoozed is not listed at all.
+  assert.deepEqual(all.needs.map((r) => r.title), ["Open one", "Cleared one"])
+  assert.equal(all.needs[0].hidden, false)
+  assert.equal(all.needs[1].hidden, true)
+  assert.equal(all.needs[1].snoozedUntil, "")
+  // The count is the open inbox under either filter: nothing hidden needs you.
+  assert.equal(all.attention, 1)
+  assert.equal(all.inboxTotal, 1)
+  assert.deepEqual(all.inboxCounts, { review: 1 })
+  assert.equal(all.summary, needsMe.summary)
+})
+
+await group("a snooze or a clear that is spent hides nothing", async () => {
+  routes["GET /api/health"] = { status: 200, body: { status: "ok" } }
+  routes["GET /api/companies"] = {
+    status: 200, body: { companies: [{ id: COMPANY, name: "Sceny" }] }
+  }
+  routes["GET /api/companies/" + COMPANY + "/heartbeat-runs"] = { status: 200, body: { runs: [] } }
+  const past = new Date(Date.now() - 3600000).toISOString()
+  // The server attaches the dismissal even when it is spent, and says so.
+  const woke = openReview("iss-5", "Snooze ran out")
+  woke.dismissal = { kind: "snooze", snoozedUntil: past, isActive: false }
+  const moved = openReview("iss-6", "Moved after it was cleared")
+  moved.dismissal = { kind: "dismiss", dismissedAt: past, isActive: false }
+  // An older server that does not say: the time decides.
+  const older = openReview("iss-7", "Older server")
+  older.dismissal = { kind: "snooze", snoozedUntil: past }
+  const own = openReview("iss-8", "Own snooze ran out")
+  own.snoozedUntil = past
+  routes["GET /api/companies/" + COMPANY + "/attention"] = attentionFeed([woke, moved, older, own])
+
+  const report = await runProbe()
+  assert.equal(report.needs.length, 4)
+  for (const row of report.needs) {
+    assert.equal(row.hidden, false, row.title + " is open again")
+    assert.equal(row.snoozedUntil, "", row.title + " is not snoozed")
+  }
 })
 
 await group("an inbox the probe could not read says so, instead of reading zero", async () => {
@@ -505,6 +662,82 @@ await group("an inbox the probe could not read says so, instead of reading zero"
   assert.equal(report.attention, 0)
   assert.ok(report.problems.some((p) => p.indexOf("Sceny") >= 0 && p.indexOf("incomplete") >= 0),
             "the panel has to be able to say why the count is short")
+})
+
+await group("a list the probe could not fetch is flagged, not read as empty", async () => {
+  routes["GET /api/health"] = { status: 200, body: { status: "ok" } }
+  routes["GET /api/companies"] = { status: 500, body: { error: "boom" } }
+  let report = await runProbe()
+  assert.equal(report.reachable, true)
+  assert.equal(report.inboxStale, true)
+  assert.equal(report.runsStale, true)
+  assert.ok(report.problems.some((p) => p.indexOf("companies") >= 0 && p.indexOf("incomplete") >= 0))
+
+  routes["GET /api/companies"] = {
+    status: 200, body: { companies: [{ id: COMPANY, name: "Sceny" }] }
+  }
+  routes["GET /api/companies/" + COMPANY + "/attention"] = {
+    status: 200, body: { totalCount: 0, countsBySourceKind: {}, items: [] }
+  }
+  routes["GET /api/companies/" + COMPANY + "/heartbeat-runs"] = { status: 500, body: { error: "boom" } }
+  report = await runProbe()
+  assert.equal(report.runsStale, true)
+  assert.equal(report.inboxStale, false)
+  assert.equal(report.working, 0)
+
+  routes["GET /api/companies/" + COMPANY + "/heartbeat-runs"] = { status: 200, body: { runs: [] } }
+  report = await runProbe()
+  assert.equal(report.runsStale, false, "an empty run list that was read is not stale")
+  const redacted = await runProbe("--redacted")
+  assert.equal(redacted.runsStale, false)
+})
+
+// An id goes into a request path only in the server's own shape. One with a
+// `/`, `?`, `#` or `..` would send the token's request elsewhere on the instance.
+const BAD_IDS = ["a/b", "../wakeup", "..", "a.b", "x:y", "a?b=1", "a#b", "a%2Fb", "a b", "a\nb", "x".repeat(81)]
+
+await group("an id that is not an id never reaches a request path", async () => {
+  for (const bad of BAD_IDS) {
+    seen = []
+    const calls = [
+      ["dismiss", "--company", bad, "--item-key", "attention:run:x"],
+      ["restore", "--company", bad, "--item-key", "attention:run:x"],
+      ["snooze", "--company", bad, "--item-key", "attention:run:x", "--hours", "1"],
+      ["retry-all", "--company", bad],
+      ["clear-failed", "--company", bad],
+      ["retry", "--company", COMPANY, "--kind", "run", "--agent", bad, "--run", "run-1"],
+      ["retry", "--company", COMPANY, "--kind", "recovery", "--issue", bad, "--action", "act-1"],
+    ]
+    for (const args of calls) {
+      const result = await run(...args)
+      assert.equal(result.code, 0, args.join(" "))
+      assert.equal(result.last.ok, false, JSON.stringify(args))
+    }
+    assert.deepEqual(seen, [], "no request for " + JSON.stringify(bad))
+  }
+
+  // A batch skips a row whose agent id from the feed is not one, and still
+  // repeats the others.
+  seen = []
+  const odd = failedRunItem(2)
+  odd.subject.metadata.agentId = "../agents/x"
+  routes["GET /api/companies/" + COMPANY + "/attention"] = attentionFeed([failedRunItem(1), odd])
+  routes["POST /api/agents/agent-1/wakeup"] = { status: 202, body: { id: "run-new" } }
+  const batch = await run("retry-all", "--company", COMPANY)
+  assert.equal(batch.last.retried, 1)
+  assert.equal(batch.last.refused, 1)
+  assert.deepEqual(seen.filter((r) => r.method === "POST").map((r) => r.url), ["/api/agents/agent-1/wakeup"])
+
+  // The probe asks nothing about a company whose id is not one.
+  seen = []
+  routes = {}
+  routes["GET /api/health"] = { status: 200, body: { status: "ok", version: "test" } }
+  routes["GET /api/companies"] = {
+    status: 200, body: { companies: BAD_IDS.map((id) => ({ id: id, name: "Odd" })) }
+  }
+  const report = await runProbe()
+  assert.deepEqual(report.companies, [])
+  assert.deepEqual(seen.map((r) => r.url), ["/api/health", "/api/companies"])
 })
 
 await group("an instance that is down is still a readable report", async () => {

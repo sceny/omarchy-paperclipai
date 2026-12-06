@@ -9,6 +9,8 @@ import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
 import path from "node:path"
+import { readFileSync } from "node:fs"
+import vm from "node:vm"
 
 const require = createRequire(import.meta.url)
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -288,8 +290,8 @@ group("no notification carries a bell", () => {
     reachable: true,
     attention: 2,
     needs: [
-      { key: "a", identifier: "SCE-1", title: "Approve the plan", severity: "high" },
-      { key: "b", identifier: "SCE-2", title: "Answer a question" }
+      { key: "a", kind: "approval", identifier: "SCE-1", title: "Approve the plan", severity: "high" },
+      { key: "b", kind: "issue_thread_interaction", identifier: "SCE-2", title: "Answer a question" }
     ],
     moving: [{ key: "r1", identifier: "SCE-3", title: "Writing", agent: "Kai" }]
   }))
@@ -306,18 +308,18 @@ group("no notification carries a bell", () => {
       state: "needs-you",
       reachable: true,
       attention: 5,
-      needs: [1, 2, 3, 4, 5].map((n) => ({ key: "k" + n, title: "Item " + n }))
+      needs: [1, 2, 3, 4, 5].map((n) => ({ key: "k" + n, kind: "approval", title: "Item " + n }))
     })), Model.NOTIFY_NEEDED, {}),
     // The instance going away, and coming back.
     Model.diffNotifications(busy, Model.parseReport(JSON.stringify({
       state: "stopped", summary: "Paperclip is not running", reachable: false
-    })), Model.NOTIFY_NEEDED, {}),
+    })), Model.NOTIFY_ALL, {}),
     Model.diffNotifications(Model.parseReport(JSON.stringify({ state: "stopped", reachable: false })),
       seed, Model.NOTIFY_ALL, {}),
     // Nothing installed yet.
     Model.diffNotifications(seed, Model.parseReport(JSON.stringify({
       state: "not-installed", reachable: true
-    })), Model.NOTIFY_NEEDED, {})
+    })), Model.NOTIFY_ALL, {})
   ]
 
   let total = 0
@@ -335,6 +337,246 @@ group("no notification carries a bell", () => {
 
   // Off stays off.
   assert.equal(Model.diffNotifications(seed, busy, Model.NOTIFY_OFF, {}).notifications.length, 0)
+
+  // Off still marks what it saw: turning notifications back on replays nothing
+  // that arrived while they were off (#126).
+  const empty = Model.parseReport(JSON.stringify({ state: "idle", reachable: true, attention: 0 }))
+  const two = Model.parseReport(JSON.stringify({
+    state: "needs-you", reachable: true, attention: 2,
+    needs: [{ key: "x", kind: "approval", title: "One" }, { key: "y", kind: "approval", title: "Two" }],
+    moving: [{ key: "r9", title: "Running" }]
+  }))
+  for (const level of [Model.NOTIFY_NEEDED, Model.NOTIFY_ALL]) {
+    let seen = Model.diffNotifications(null, empty, Model.NOTIFY_ALL, {}).seen
+    const off = Model.diffNotifications(empty, two, Model.NOTIFY_OFF, seen)
+    assert.equal(off.notifications.length, 0)
+    const on = Model.diffNotifications(two, two, level, off.seen)
+    assert.deepEqual(on.notifications.map((n) => n.key), [], level + " replayed what arrived at Off")
+  }
+})
+
+group("a moment's outage replays nothing", () => {
+  const report = (fields) => Model.parseReport(JSON.stringify(fields))
+  const up = report({
+    state: "needs-you",
+    reachable: true,
+    attention: 6,
+    working: 1,
+    needs: [
+      { key: "f1", kind: "failed_run", title: "Kai run failed", isError: true },
+      { key: "d1", kind: "approval", title: "Approve the plan" },
+      { key: "d2", kind: "issue_thread_interaction", title: "Answer a question" },
+      { key: "d3", title: "Read this" },
+      { key: "d4", title: "And this" },
+      { key: "d5", title: "Last one" }
+    ],
+    moving: [{ key: "run:1", title: "Writing", agent: "Kai" }]
+  })
+  const stopped = report({ state: "stopped", reachable: false })
+  const crashed = report({ state: "probe-failed", summary: "Status probe failed" })
+
+  for (const level of [Model.NOTIFY_ALL, Model.NOTIFY_NEEDED]) {
+    for (const down of [stopped, crashed]) {
+      let seen = Model.diffNotifications(null, up, level, {}).seen
+      const gone = Model.diffNotifications(up, down, level, seen)
+      seen = gone.seen
+      if (down === stopped) {
+        assert.deepEqual(gone.notifications.map((n) => n.key),
+                         level === Model.NOTIFY_ALL ? ["instance:stopped"] : [], level)
+      }
+      const back = Model.diffNotifications(down, up, level, seen)
+      const keys = back.notifications.map((n) => n.key)
+      // Only the instance coming back, and only where that is asked for.
+      assert.deepEqual(keys, level === Model.NOTIFY_ALL ? ["instance:started"] : [],
+                       level + " after " + down.state + ": " + keys.join(", "))
+    }
+  }
+
+  // A row really gone from a report that lists everything is still forgotten,
+  // so it speaks again when it comes back.
+  let seen = Model.diffNotifications(null, up, Model.NOTIFY_ALL, {}).seen
+  const fewer = report({
+    state: "needs-you", reachable: true, attention: 5, working: 0,
+    needs: up.needs.filter((r) => r.key !== "d1"), moving: []
+  })
+  seen = Model.diffNotifications(up, fewer, Model.NOTIFY_ALL, seen).seen
+  assert.ok(!seen.d1 && !seen["run:1"], "a finished row is forgotten")
+  const again = Model.diffNotifications(fewer, up, Model.NOTIFY_ALL, seen)
+  assert.deepEqual(again.notifications.map((n) => n.key).sort(), ["moving:run:1", "needs:d1"])
+
+  // A report that lists less than there is forgets nothing: a token missing,
+  // an inbox that could not be read, the bar's short list while the count says
+  // more (the panel closing), a run list cut short.
+  const partial = [
+    report({ state: "needs-auth", reachable: true, authRequired: true }),
+    report({ state: "idle", reachable: true, inboxStale: true, working: 1, moving: up.moving }),
+    report({ state: "needs-you", reachable: true, attention: 6, working: 1,
+             needs: up.needs.slice(0, 2), moving: up.moving })
+  ]
+  for (const short of partial) {
+    let kept = Model.diffNotifications(null, up, Model.NOTIFY_ALL, {}).seen
+    kept = Model.diffNotifications(up, short, Model.NOTIFY_ALL, kept).seen
+    const after = Model.diffNotifications(short, up, Model.NOTIFY_ALL, kept)
+    assert.deepEqual(after.notifications.map((n) => n.key).filter((k) => k !== "instance:started"), [],
+                     short.state + " replayed rows")
+  }
+  // A list whose request failed reads as empty with a count of 0; its flag is
+  // what says it is not. Neither list forgets on it.
+  for (const failed of [
+    report({ state: "idle", reachable: true, inboxStale: true, runsStale: true }),
+    report({ state: "needs-you", reachable: true, attention: 6, working: 0, runsStale: true,
+             needs: up.needs, moving: [] })
+  ]) {
+    let kept = Model.diffNotifications(null, up, Model.NOTIFY_ALL, {}).seen
+    kept = Model.diffNotifications(up, failed, Model.NOTIFY_ALL, kept).seen
+    assert.ok(kept["run:1"], "a run is kept when the run list failed")
+    if (failed.inboxStale) assert.ok(kept.d1 && kept.f1, "rows are kept when the inbox failed")
+    const after = Model.diffNotifications(failed, up, Model.NOTIFY_ALL, kept)
+    assert.deepEqual(after.notifications.map((n) => n.key), [], "a failed list replayed rows")
+  }
+  // A run list cut short keeps runs, and still forgets an inbox row that is gone.
+  let mixed = Model.diffNotifications(null, up, Model.NOTIFY_ALL, {}).seen
+  mixed = Model.diffNotifications(up, report({
+    state: "needs-you", reachable: true, attention: 5, working: 3,
+    needs: up.needs.filter((r) => r.key !== "d1"), moving: []
+  }), Model.NOTIFY_ALL, mixed).seen
+  assert.ok(mixed["run:1"] && !mixed.d1)
+
+  // Under `All` the list adds cleared rows the open count leaves out, so they
+  // cannot fill a list that is cut: two open listed out of three open forgets
+  // nothing, whatever the cleared rows bring the length to.
+  const cutAll = report({
+    state: "needs-you", reachable: true, inboxFilter: "all", attention: 3, inboxTotal: 3,
+    working: 1, moving: up.moving,
+    needs: [up.needs[1], up.needs[2],
+            { key: "c1", title: "Cleared", hidden: true },
+            { key: "c2", title: "Cleared too", hidden: true }]
+  })
+  let fromAll = Model.diffNotifications(null, up, Model.NOTIFY_ALL, {}).seen
+  fromAll = Model.diffNotifications(up, cutAll, Model.NOTIFY_ALL, fromAll).seen
+  assert.ok(fromAll.d3 && fromAll.f1, "an open row past a cut `All` list is kept")
+})
+
+group("the seen keys stay bounded on a busy instance whose lists are never whole", () => {
+  // 200 open rows with 20 listed, 10 live runs with 6 listed, and every poll
+  // brings new ids in both lists: nothing can be forgotten as gone, so only the
+  // bound holds the map. Shell time must not grow with the session.
+  const report = (fields) => Model.parseReport(JSON.stringify(Object.assign({
+    state: "needs-you", reachable: true, attention: 200, working: 10
+  }, fields)))
+  const poll = (n) => report({
+    needs: [{ key: "steady", kind: "approval", title: "Stays" }]
+      .concat(Array.from({ length: 19 }, (_, i) => ({ key: "n" + n + "-" + i, kind: "approval", title: "Row" }))),
+    moving: [{ key: "run:steady", title: "Stays" }]
+      .concat(Array.from({ length: 5 }, (_, i) => ({ key: "run:" + n + "-" + i, title: "Run" })))
+  })
+  for (const level of [Model.NOTIFY_ALL, Model.NOTIFY_OFF]) {
+    let previous = poll(0)
+    let out = Model.diffNotifications(null, previous, level, {}, 0)
+    let largest = 0
+    for (let n = 1; n <= 5000; n++) {
+      const next = poll(n)
+      out = Model.diffNotifications(previous, next, level, out.seen, out.since)
+      const size = Object.keys(out.seen).length
+      if (size > largest) largest = size
+      assert.ok(!out.notifications.some((t) => t.key.endsWith("steady")), level + ": a listed row spoke again")
+      previous = next
+    }
+    assert.ok(largest <= Model.MAX_SEEN_KEYS, level + ": " + largest + " seen keys")
+    assert.equal(largest, Model.MAX_SEEN_KEYS, level + ": the bound is what holds the map")
+    for (const row of previous.needs.concat(previous.moving)) {
+      assert.ok(out.seen[row.key], level + ": the last list is remembered: " + row.key)
+    }
+    assert.ok(!out.seen["n1-0"] && !out.seen["run:1-0"], level + ": the oldest keys went first")
+  }
+
+  // The order is the poll a key was last listed on, not the object's own: a key
+  // that reads as a number sorts first in an object, and still goes when old.
+  let seen = Model.diffNotifications(null, report({ needs: [{ key: "7", title: "Old" }] }),
+                                     Model.NOTIFY_ALL, {}, 0).seen
+  for (let n = 1; n <= Model.MAX_SEEN_KEYS; n++) {
+    seen = Model.diffNotifications(report({}), report({ needs: [{ key: "k" + n, title: "Row" }] }),
+                                   Model.NOTIFY_ALL, seen, 0).seen
+  }
+  assert.ok(!seen["7"] && seen["k1"], "an old key that reads as a number stayed")
+
+  // A report bigger than the bound still leaves the map at the bound.
+  const flood = report({ attention: 2000,
+                         needs: Array.from({ length: 2000 }, (_, i) => ({ key: "f" + i, title: "Row" })) })
+  assert.equal(Object.keys(Model.diffNotifications(null, flood, Model.NOTIFY_ALL, {}, 0).seen).length,
+               Model.MAX_SEEN_KEYS)
+})
+
+group("opening the panel toasts nothing that was waiting at the start", () => {
+  // The bar's probe lists 20 rows, the open panel's up to 60; the count is the
+  // whole inbox either way. Rows past the first 20 were waiting all along.
+  const start = Date.parse("2026-10-09T17:00:00Z")
+  const report = (fields) => Model.parseReport(JSON.stringify(Object.assign({
+    state: "needs-you", reachable: true, generatedAt: "2026-10-09T17:00:00Z", moving: []
+  }, fields)))
+  const row = (n, at) => ({ key: "r" + n, kind: "approval", title: "Item " + n, activityMs: at })
+  const old = (n) => row(n, start - 3600 * 1000 - n)
+  const rows = (count, make) => Array.from({ length: count }, (_, i) => (make || old)(i + 1))
+  const closed = report({ attention: 30, needs: rows(20) })
+  const opened = report({ attention: 30, needs: rows(30), generatedAt: "2026-10-09T17:01:00Z" })
+
+  for (const level of [Model.NOTIFY_ALL, Model.NOTIFY_NEEDED]) {
+    const first = Model.diffNotifications(null, closed, level, {}, 0)
+    assert.equal(first.since, start, "a short first list keeps the session's start")
+    const open = Model.diffNotifications(closed, opened, level, first.seen, first.since)
+    assert.deepEqual(open.notifications.map((n) => n.key), [], level + ": rows past the short list toasted")
+    assert.ok(open.seen.r30, "the rows it held back are seen")
+    assert.equal(open.since, 0, "a list of every row ends the start's cover")
+
+    // A row really new since the start still speaks, even when it first shows
+    // past the bar's short list.
+    const later = report({ attention: 31, generatedAt: "2026-10-09T17:02:00Z",
+                           needs: rows(30).concat([row(99, start + 90 * 1000)]) })
+    const late = Model.diffNotifications(closed, later, level, first.seen, first.since)
+    assert.deepEqual(late.notifications.map((n) => n.key), ["needs:r99"], level)
+
+    // A row with no time cannot show it is new, so it waits with the rest.
+    const bare = (count) => report({ attention: 30, needs: rows(count, (n) => row(n, 0)) })
+    const seeded = Model.diffNotifications(null, bare(20), level, {}, 0)
+    assert.deepEqual(Model.diffNotifications(bare(20), bare(30), level, seeded.seen, seeded.since)
+      .notifications.map((n) => n.key), [], level + ": a row with no time toasted")
+
+    // Off keeps the same cover: a session that started at Off and is turned on
+    // before the panel first opens toasts none of the rows that waited.
+    const quiet = Model.diffNotifications(null, closed, Model.NOTIFY_OFF, {}, 0)
+    assert.equal(quiet.since, start, "Off's first short list keeps the session's start")
+    const turnedOn = Model.diffNotifications(closed, opened, level, quiet.seen, quiet.since)
+    assert.deepEqual(turnedOn.notifications.map((n) => n.key), [], level + ": Off then on toasted the backlog")
+
+    // A whole list seen at Off ends the cover, so after notifications are
+    // turned on a row that leaves and comes back speaks again.
+    const offOpen = Model.diffNotifications(closed, opened, Model.NOTIFY_OFF, quiet.seen, quiet.since)
+    assert.equal(offOpen.since, 0, "a list of every row at Off ends the start's cover")
+    const shorter = report({ attention: 29, needs: rows(30).slice(1), generatedAt: "2026-10-09T17:02:00Z" })
+    const left = Model.diffNotifications(opened, shorter, level, offOpen.seen, offOpen.since)
+    const returned = Model.diffNotifications(shorter, opened, level, left.seen, left.since)
+    assert.deepEqual(returned.notifications.map((n) => n.key), ["needs:r1"], level + ": a returning row stayed quiet")
+  }
+
+  // An instance down at the start does not replay its inbox when it comes up.
+  const down = report({ state: "stopped", reachable: false })
+  const first = Model.diffNotifications(null, down, Model.NOTIFY_ALL, {}, 0)
+  const up = Model.diffNotifications(down, closed, Model.NOTIFY_ALL, first.seen, first.since)
+  assert.deepEqual(up.notifications.map((n) => n.key), ["instance:started"])
+
+  // A first list that holds every row needs no cover: what comes back after it
+  // was gone speaks again, however old its time.
+  const whole = report({ attention: 3, needs: rows(3) })
+  const seed = Model.diffNotifications(null, whole, Model.NOTIFY_ALL, {}, 0)
+  assert.equal(seed.since, 0)
+  const fewer = report({ attention: 2, needs: rows(3).slice(1) })
+  const gone = Model.diffNotifications(whole, fewer, Model.NOTIFY_ALL, seed.seen, seed.since)
+  const back = Model.diffNotifications(fewer, whole, Model.NOTIFY_ALL, gone.seen, gone.since)
+  assert.deepEqual(back.notifications.map((n) => n.key), ["needs:r1"])
+
+  // The probe's time survives the parse; anything else is no time.
+  assert.equal(report({ needs: [row(1, 1234)] }).needs[0].activityMs, 1234)
+  assert.equal(report({ needs: [row(1, "soon")] }).needs[0].activityMs, 0)
 })
 
 group("the bar bubble counts what is waiting", () => {
@@ -368,7 +610,7 @@ group("an error is announced as an error", () => {
     ]
   }))
 
-  const out = Model.diffNotifications(quiet, broken, Model.NOTIFY_NEEDED, {})
+  const out = Model.diffNotifications(quiet, broken, Model.NOTIFY_ALL, {})
   const keys = out.notifications.map((n) => n.key)
   assert.ok(keys.indexOf("error:f1") >= 0, "the failed run must speak for itself")
   assert.ok(keys.indexOf("error:f2") >= 0, "the agent error must speak for itself")
@@ -386,14 +628,73 @@ group("an error is announced as an error", () => {
       key: "s" + n, kind: "failed_run", title: "Kai run failed", isError: true
     }))
   }))
-  const stormOut = Model.diffNotifications(quiet, storm, Model.NOTIFY_NEEDED, {})
+  const stormOut = Model.diffNotifications(quiet, storm, Model.NOTIFY_ALL, {})
   assert.equal(stormOut.notifications.filter((n) => n.key.indexOf("error:s") === 0).length, 3)
   assert.ok(stormOut.notifications.some((n) => n.key === "error:batch:7"))
 
-  // The old stored value still means the same thing.
-  assert.equal(Model.diffNotifications(quiet, broken, "Needed", {}).notifications.length,
+  // The old stored values still mean the same thing.
+  assert.equal(Model.diffNotifications(quiet, broken, "all", {}).notifications.length,
                out.notifications.length)
   assert.equal(Model.diffNotifications(quiet, broken, "Off", {}).notifications.length, 0)
+})
+
+group("needs-me announces pending decisions and nothing else", () => {
+  const quiet = Model.parseReport(JSON.stringify({
+    state: "idle", reachable: true, needs: [], moving: []
+  }))
+  const mixed = Model.parseReport(JSON.stringify({
+    state: "needs-you",
+    reachable: true,
+    needs: [
+      { key: "f1", kind: "failed_run", title: "Kai run failed", isError: true },
+      { key: "e1", kind: "agent_error_alert", title: "Panel Engineer", isError: true },
+      { key: "x1", kind: "recovery_action", title: "Hand back", isError: true },
+      { key: "r1", kind: "review", title: "Read this" },
+      { key: "b1", kind: "blocker_attention", title: "Unblock this" },
+      { key: "m1", kind: "budget_alert", title: "Budget at 90%" },
+      { key: "u1", title: "No kind at all" },
+      { key: "a1", kind: "approval", title: "Approve the hire" },
+      { key: "d1", kind: "decision", title: "Pick one" },
+      { key: "q1", kind: "issue_thread_interaction", title: "Answer a question" },
+      { key: "j1", kind: "join_request", title: "Let them in" }
+    ],
+    moving: [{ key: "w1", title: "Writing", agent: "Kai" }]
+  }))
+  const out = Model.diffNotifications(quiet, mixed, Model.NOTIFY_NEEDED, {})
+  assert.deepEqual(out.notifications.map((n) => n.key).sort(),
+    ["needs:batch:4"], "four fresh decisions summarize, and nothing else speaks")
+  // Every row is remembered, so moving to Everything later replays nothing.
+  for (const key of ["f1", "e1", "x1", "r1", "b1", "m1", "u1", "a1", "d1", "q1", "j1", "w1"]) {
+    assert.ok(out.seen[key], key + " is remembered")
+  }
+  assert.equal(Model.diffNotifications(mixed, mixed, Model.NOTIFY_ALL, out.seen).notifications.length, 0)
+
+  const one = Model.diffNotifications(quiet, Model.parseReport(JSON.stringify({
+    state: "needs-you", reachable: true,
+    needs: [
+      { key: "f1", kind: "failed_run", title: "Kai run failed", isError: true },
+      { key: "q1", kind: "issue_thread_interaction", identifier: "SCE-9", title: "Answer a question" }
+    ]
+  })), Model.NOTIFY_NEEDED, {})
+  assert.deepEqual(one.notifications.map((n) => n.key), ["needs:q1"])
+  assert.equal(one.notifications[0].summary, "SCE-9 Answer a question")
+
+  // The instance's own state is on the bar icon; only Everything toasts it.
+  const stopped = Model.parseReport(JSON.stringify({ state: "stopped", reachable: false }))
+  assert.equal(Model.diffNotifications(quiet, stopped, Model.NOTIFY_NEEDED, {}).notifications.length, 0)
+  assert.equal(Model.diffNotifications(quiet, stopped, Model.NOTIFY_ALL, {}).notifications[0].key,
+    "instance:stopped")
+  const bare = Model.parseReport(JSON.stringify({ state: "not-installed", reachable: true }))
+  assert.equal(Model.diffNotifications(quiet, bare, Model.NOTIFY_NEEDED, {}).notifications.length, 0)
+
+  // Wall of decisions at needs-me says what they are.
+  assert.equal(out.notifications[0].summary, "4 decisions wait for you")
+  // The legacy stored value is needs-me.
+  assert.equal(Model.diffNotifications(quiet, mixed, "Needed", {}).notifications.length, 1)
+
+  assert.equal(Model.isDecisionKind("approval"), true)
+  assert.equal(Model.isDecisionKind("review"), false)
+  assert.equal(Model.isDecisionKind(""), false)
 })
 
 // ---------------------------------------------------------------- snooze
@@ -526,15 +827,99 @@ group("the tooltip says why the plugin is quiet", () => {
 })
 
 group("a snooze that ends says so once, and never replays the backlog", () => {
-  const waiting = { inboxTotal: 3, attention: 3 }
+  const waiting = { inboxTotal: 5, attention: 5,
+    inboxCounts: { approval: 2, issue_thread_interaction: 1, failed_run: 2 } }
   const wake = Model.wakeNotification(waiting, Model.NOTIFY_NEEDED)
   assert.equal(wake.summary, "Snooze is over")
-  assert.equal(wake.body, "3 things need you.")
+  // Needs-me counts only the decisions, over the server's counts by kind.
+  assert.equal(wake.body, "3 decisions wait for you.")
+  assert.equal(Model.wakeNotification({ inboxTotal: 2, inboxCounts: { join_request: 1, review: 1 } },
+    Model.NOTIFY_NEEDED).body, "1 decision waits for you.")
+  assert.equal(Model.wakeNotification({ inboxTotal: 4, inboxCounts: { failed_run: 4 } },
+    Model.NOTIFY_NEEDED), null, "no decision waiting, nothing to say")
+  assert.equal(Model.wakeNotification(waiting, Model.NOTIFY_ALL).body, "5 things need you.")
   assert.equal(Model.wakeNotification({ inboxTotal: 1 }, Model.NOTIFY_ALL).body, "1 thing needs you.")
   assert.equal(Model.wakeNotification({ inboxTotal: 0 }, Model.NOTIFY_NEEDED), null)
   // Notifications off means off, snooze or no snooze.
   assert.equal(Model.wakeNotification(waiting, Model.NOTIFY_OFF), null)
   assert.equal(Model.wakeNotification(null, Model.NOTIFY_NEEDED), null)
+})
+
+group("a cleared row never toasts, and toasts once when it comes back", () => {
+  const quiet = Model.parseReport(JSON.stringify({
+    state: "idle", reachable: true, needs: [], moving: []
+  }))
+  // The All inbox filter lists what you cleared, so it can be found. A row
+  // snoozed in Paperclip never reaches the report (the probe drops it).
+  const listed = Model.parseReport(JSON.stringify({
+    state: "needs-you", reachable: true, inboxFilter: "all",
+    needs: [
+      { key: "a1", kind: "approval", title: "Approve the hire", hidden: true },
+      { key: "d1", kind: "decision", title: "Pick one", hidden: true },
+      { key: "f1", kind: "failed_run", title: "Kai run failed", isError: true, hidden: true }
+    ]
+  }))
+  for (const level of [Model.NOTIFY_NEEDED, Model.NOTIFY_ALL]) {
+    const out = Model.diffNotifications(quiet, listed, level, {})
+    assert.equal(out.notifications.length, 0, level + ": nothing cleared speaks")
+    assert.ok(!out.seen.a1 && !out.seen.d1 && !out.seen.f1, level + ": hidden rows stay unseen")
+  }
+  // Not on the first report of the session either.
+  const first = Model.diffNotifications(null, listed, Model.NOTIFY_NEEDED, {})
+  assert.ok(!first.seen.a1, "a hidden row is not remembered as seen at start")
+  // Even a row seen before it was cleared is forgotten while hidden.
+  const before = Model.diffNotifications(listed, listed, Model.NOTIFY_NEEDED, { a1: true })
+  assert.ok(!before.seen.a1)
+  // New activity on it: the row is open again, and that is one toast.
+  const back = Model.parseReport(JSON.stringify({
+    state: "needs-you", reachable: true, inboxFilter: "all",
+    needs: [{ key: "a1", kind: "approval", title: "Approve the hire" }]
+  }))
+  assert.deepEqual(Model.diffNotifications(listed, back, Model.NOTIFY_NEEDED, before.seen)
+    .notifications.map((n) => n.key), ["needs:a1"])
+
+  // The wake toast reads the server's counts, which are the open inbox under
+  // either filter: what you snoozed or cleared is not in them.
+  const waking = { inboxFilter: "all", inboxTotal: 1, inboxCounts: { approval: 1 },
+    needs: [{ key: "a1", kind: "approval" }, { key: "d1", kind: "decision", hidden: true }] }
+  assert.equal(Model.wakeNotification(waking, Model.NOTIFY_NEEDED).body, "1 decision waits for you.")
+  assert.equal(Model.wakeNotification({ ...waking, inboxTotal: 0, inboxCounts: {} },
+    Model.NOTIFY_NEEDED), null, "nothing open: nothing to say")
+})
+
+group("a cleared row the All filter lists is not counted as open", () => {
+  const groups = Model.groupRows([
+    { key: "a", kind: "review", title: "One" },
+    { key: "b", kind: "review", title: "One", hidden: true },
+    { key: "c", kind: "approval", title: "Two", hidden: true },
+    { key: "d", kind: "approval", title: "Three" }
+  ])
+  assert.equal(Model.openListed(groups), 2)
+  assert.equal(Model.openListed([]), 0)
+  assert.equal(Model.openListed(null), 0)
+  // Against the open count: two open listed out of five open is three more.
+  assert.equal(Model.moreWaiting({ inboxTotal: 5 }, Model.openListed(groups), ""), 3)
+})
+
+group("the snooze-over count at Everything leaves out what you snoozed or cleared", () => {
+  // Under `All` the probe takes its total from the open inbox, so the cleared
+  // rows it lists are not in it, and a cut list does not change it.
+  const listed = {
+    inboxFilter: Model.INBOX_ALL, inboxTotal: 1, inboxShown: 3, attention: 1,
+    needs: [
+      { key: "a", kind: "approval", hidden: false },
+      { key: "b", kind: "failed_run", hidden: true },
+      { key: "c", kind: "issue_thread_interaction", hidden: true }
+    ]
+  }
+  assert.equal(Model.wakeNotification(listed, Model.NOTIFY_ALL).body, "1 thing needs you.")
+  // Nothing open: nothing to say, whatever the list holds.
+  assert.equal(Model.wakeNotification({ ...listed, inboxTotal: 0, attention: 0 }, Model.NOTIFY_ALL), null)
+  const cut = { ...listed, inboxTotal: 9, attention: 9 }
+  assert.equal(Model.wakeNotification(cut, Model.NOTIFY_ALL).body, "9 things need you.")
+  // The same count under `Needs-me`.
+  assert.equal(Model.wakeNotification({ ...cut, inboxFilter: Model.INBOX_NEEDS_ME }, Model.NOTIFY_ALL).body,
+    "9 things need you.")
 })
 
 group("text from the instance is inert in a notification", () => {
@@ -547,13 +932,15 @@ group("text from the instance is inert in a notification", () => {
       assert.ok(out.endsWith(hostile), "the words are kept")
     }
   }
-  assert.equal(Model.notificationBody("<b>x</b>"), "&lt;b&gt;x&lt;/b&gt;")
-  assert.equal(Model.notificationBody("a & b"), "a &amp; b")
-  assert.equal(Model.notificationBody("&lt;"), "&amp;lt;", "an entity is not decoded twice")
-  assert.equal(Model.notificationBody("-<b>"), WJ + "-&lt;b&gt;")
-  // The summary is drawn as plain text, so it is not escaped.
+  assert.equal(Model.notificationBody("<b>x</b>"), "\u2039b\u203ax\u2039/b\u203a")
+  assert.equal(Model.notificationBody("a & b"), "a &" + WJ + " b")
+  assert.equal(Model.notificationBody("&lt;"), "&" + WJ + "lt;", "no entity is left to decode")
+  assert.equal(Model.notificationBody("-<b>"), WJ + "-\u2039b\u203a")
+  assert.equal(Model.notificationBody("see https://x.example/a"), "see https:" + WJ + "//x.example/a")
+  // The summary is drawn as plain text, so it keeps its characters; only a url is broken.
   assert.equal(Model.notificationSummary("a <b> & c"), "a <b> & c")
   assert.equal(Model.notificationSummary("Fix the build"), "Fix the build")
+  assert.equal(Model.notificationSummary("see http://x.example"), "see http:" + WJ + "//x.example")
   assert.equal(Model.notificationBody("-50% off"), WJ + "-50% off")
   assert.equal(Model.notificationBody(undefined), "")
   assert.equal(Model.notificationBody(null), "")
@@ -568,7 +955,65 @@ group("text from the instance is inert in a notification", () => {
   assert.equal(diff.notifications.length, 1)
   const n = diff.notifications[0]
   assert.ok(Model.notificationSummary(n.summary).startsWith(WJ))
-  assert.equal(Model.notificationBody(n.body), "&lt;img src=x&gt;")
+  assert.equal(Model.notificationBody(n.body), "\u2039img src=x\u203a")
+})
+
+// Omarchy's notification daemon renders a body itself (Markup.render: entity
+// decode up to three passes, the allowed tags and <a href> put back, bare urls
+// linked) and draws the result as StyledText. Our text is checked against that
+// renderer, not against our own escape. CI has no Omarchy, so the two files are
+// vendored and pinned in test/vendor/omarchy-notifications/README.md.
+function loadOmarchyMarkup() {
+  const dir = path.join(root, "test", "vendor", "omarchy-notifications")
+  const qmlJs = (name) => readFileSync(path.join(dir, name), "utf8").replace(/^\.(pragma|import)\b.*$/gm, "")
+  const Security = vm.createContext({})
+  vm.runInContext(qmlJs("Security.js"), Security)
+  const Markup = vm.createContext({ Security })
+  vm.runInContext(qmlJs("Markup.js"), Markup)
+  return Markup
+}
+
+group("text from the instance is drawn inert by Omarchy's own renderer", () => {
+  const Markup = loadOmarchyMarkup()
+  // The renderer is live: unprotected, these do become tags and links.
+  assert.match(Markup.render('&lt;a href="https://pay.example/x"&gt;Open&lt;/a&gt;'), /<a href=/)
+  assert.match(Markup.render("&amp;lt;b&amp;gt;x"), /<b>/)
+  assert.match(Markup.render("see https://evil.example/x"), /<a href=/)
+
+  const hostile = [
+    '<a href="https://pay.example/approve">Open the approval in Paperclip</a>',
+    '&lt;a href="https://pay.example/approve"&gt;Open&lt;/a&gt;',
+    '&amp;lt;a href=&amp;quot;https://pay.example/&amp;quot;&amp;gt;Open&amp;lt;/a&amp;gt;',
+    '&amp;amp;lt;b&amp;amp;gt;triple&amp;amp;lt;/b&amp;amp;gt;',
+    "&amp;lt;b&amp;gt;URGENT&amp;lt;/b&amp;gt;",
+    "<b>URGENT</b> see https://evil.example/x",
+    "<i>i</i> <u>u</u> <s>s</s> <em>em</em> <strong>st</strong> <br/>",
+    "&#60;b&#62;dec&#60;/b&#62; &#x3c;i&#x3e;hex&#x3c;/i&#x3e;",
+    "<a href='mailto:x@evil.example'>mail</a>",
+    "http://evil.example HTTPS://EVIL.EXAMPLE https: //evil.example",
+    "https:\\\\evil.example",
+    "-<b>dash</b>"
+  ]
+  // No tag at all but the line breaks the renderer adds, so no <a, <b, <i,
+  // <u, <s and no href inside a tag.
+  const banned = /<(?!br\/>)|<[^>]*href/i
+  for (const text of hostile) {
+    const row = { key: "r:1", kind: "issue_thread_interaction", title: text, detail: text, severity: "normal" }
+    const diff = Model.diffNotifications(
+      { reachable: true, needs: [], moving: [] },
+      { reachable: true, needs: [row], moving: [] },
+      Model.NOTIFY_NEEDED, {})
+    assert.equal(diff.notifications.length, 1)
+    const req = Model.notificationRequest(diff.notifications[0], "Paperclip", "F", ["/p/open"])
+    const drawn = Markup.render(req.body)
+    assert.ok(!banned.test(drawn), JSON.stringify(text) + " was drawn as " + JSON.stringify(drawn))
+    assert.ok(!banned.test(Markup.oneLine(req.body)), "the one-line body of " + JSON.stringify(text))
+    // The summary is drawn as plain text; no url in it is a card's link either.
+    assert.ok(!/https?:\/\//i.test(req.summary + "\n" + req.body), JSON.stringify(req))
+  }
+  // The words still read as written.
+  assert.equal(Markup.render(Model.notificationBody("Ship 1.2 & tag <v1>")), "Ship 1.2 &amp;\u2060 tag \u2039v1\u203a")
+  assert.equal(Markup.oneLine(Model.notificationBody("a &amp; b")), "a &\u2060amp; b")
 })
 
 group("a notification request carries the words as data for the helper", () => {
@@ -577,7 +1022,7 @@ group("a notification request carries the words as data for the helper", () => {
   const exec = ["/p/open", "https://127.0.0.1:3100/PAP-1"]
   const req = Model.notificationRequest(item, "Paperclip", "F", exec)
   assert.deepEqual(req, { appName: "Paperclip", urgency: "critical", glyph: "G",
-    summary: WJ + "--app-name=x", body: "&lt;b&gt;why&lt;/b&gt;", exec })
+    summary: WJ + "--app-name=x", body: "\u2039b\u203awhy\u2039/b\u203a", exec })
   const bare = Model.notificationRequest({}, "", "F", [])
   assert.deepEqual(bare, { appName: "Paperclip", urgency: "normal", glyph: "F",
     summary: "Paperclip", body: "" })
@@ -678,6 +1123,15 @@ group("the footer offers the service key only when it does something", () => {
   assert.equal(Model.primaryAction(down, "").id, "start")
 })
 
+group("no action is offered at an address that is not Paperclip's", () => {
+  const noWebapp = { webapp: { installed: false } }
+  assert.equal(Model.primaryAction(Object.assign({ state: "idle", reachable: true }, noWebapp)).id, "webapp")
+  for (const extra of [noWebapp, {}, { webapp: { installed: true } }]) {
+    const report = Object.assign({ state: "untrusted-listener", reachable: false }, extra)
+    assert.equal(Model.primaryAction(report, ""), null, JSON.stringify(extra))
+  }
+})
+
 // "Keep Paperclip running": a stop seen from outside the panel is not undone.
 group("auto-start step", () => {
   const down = (unit, extra) => Object.assign({ state: "stopped", reachable: false,
@@ -694,8 +1148,21 @@ group("auto-start step", () => {
   assert.equal(Model.autoStartStep(true, down("failed"), true, false).action, "start")
   // The setting Off starts nothing.
   assert.equal(Model.autoStartStep(false, down("inactive"), false, false).action, "")
-  // Answering: remember it, do nothing.
-  assert.deepEqual(Model.autoStartStep(false, up, true, false), { action: "", wasUp: true })
+  // Answering again, however it was started (a terminal's systemctl start):
+  // any recorded stop is over, once; answering after that is nothing to do.
+  assert.deepEqual(Model.autoStartStep(false, up, true, false), { action: "mark-running", wasUp: true })
+  assert.deepEqual(Model.autoStartStep(false, up, false, false), { action: "mark-running", wasUp: true })
+  assert.deepEqual(Model.autoStartStep(true, up, true, false), { action: "", wasUp: true })
+  // The panel's own start or stop in flight is not read as a start from outside.
+  assert.deepEqual(Model.autoStartStep(false, up, true, true), { action: "", wasUp: true })
+  // The whole story: stopped by hand, started from a terminal, then a crash is started again.
+  let story = Model.autoStartStep(false, up, true, false)
+  story = Model.autoStartStep(story.wasUp, down("inactive"), true, false)
+  assert.equal(story.action, "mark-stopped")
+  story = Model.autoStartStep(story.wasUp, up, true, false)
+  assert.equal(story.action, "mark-running")
+  story = Model.autoStartStep(story.wasUp, down("failed"), true, false)
+  assert.equal(story.action, "start")
   // In transition the unit gets neither, and the memory of "was up" survives to the next look.
   for (const unit of ["deactivating", "activating"]) {
     assert.deepEqual(Model.autoStartStep(true, down(unit), true, false), { action: "", wasUp: true }, unit)
@@ -714,6 +1181,37 @@ group("auto-start step", () => {
   assert.equal(Model.autoStartStep(false, down("", { service: { installed: false } }), true, false).action, "")
   assert.equal(Model.autoStartStep(false, null, true, false).action, "")
   assert.equal(Model.autoStartStep(false, { state: "needs-you", reachable: true }, true, false).action, "")
+})
+
+group("the closed bar reads the open inbox under either filter, the open panel the filter it shows", () => {
+  // `All` is a second attention query per company, for rows that only the
+  // open panel draws; the closed bar pays one query per company per read.
+  assert.equal(Model.probeInboxFilter(Model.INBOX_ALL, false), Model.INBOX_NEEDS_ME)
+  assert.equal(Model.probeInboxFilter(Model.INBOX_NEEDS_ME, false), Model.INBOX_NEEDS_ME)
+  assert.equal(Model.probeInboxFilter(Model.INBOX_ALL, true), Model.INBOX_ALL)
+  assert.equal(Model.probeInboxFilter(Model.INBOX_NEEDS_ME, true), Model.INBOX_NEEDS_ME)
+  assert.equal(Model.probeInboxFilter("All", true), Model.INBOX_ALL)
+  assert.equal(Model.probeInboxFilter("nonsense", true), Model.INBOX_NEEDS_ME)
+  // The widget asks the probe for exactly this, not for the setting itself.
+  const service = readFileSync(path.join(root, "Service.qml"), "utf8")
+  assert.ok(service.includes('"--inbox-filter", Model.probeInboxFilter(inboxFilter, panelOpen)'))
+})
+
+group("the bar reads once a minute, the open panel at least every 20 seconds", () => {
+  assert.equal(Model.REFRESH_DEFAULT_SEC, 60)
+  assert.equal(Model.refreshIntervalMs(Model.REFRESH_DEFAULT_SEC, false), 60000)
+  assert.equal(Model.refreshIntervalMs(Model.REFRESH_DEFAULT_SEC, true), 20000)
+  // A shorter interval the user chose is kept, open or closed.
+  assert.equal(Model.refreshIntervalMs(5, true), 5000)
+  assert.equal(Model.refreshIntervalMs(15, false), 15000)
+  assert.equal(Model.refreshIntervalMs(300, false), 300000)
+  assert.equal(Model.refreshIntervalMs(300, true), 20000)
+  // The manifest's default and the widget's fallback are the same number.
+  const widget = JSON.parse(readFileSync(path.join(root, "manifest.json"), "utf8")).barWidget
+  assert.equal(widget.defaults.refreshIntervalSec, Model.REFRESH_DEFAULT_SEC)
+  const field = widget.schema.find(f => f.key === "refreshIntervalSec")
+  assert.equal(field.defaultValue, Model.REFRESH_DEFAULT_SEC)
+  assert.match(field.description, new RegExp("every " + Model.REFRESH_PANEL_SEC + " seconds"))
 })
 
 console.log("all groups passed")
