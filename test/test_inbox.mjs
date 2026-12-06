@@ -480,8 +480,12 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-data-"))
 fs.mkdirSync(path.join(dataDir, "instances", "default"), { recursive: true })
 
 function runProbe(...args) {
+  return runProbeAt(base, ...args)
+}
+
+function runProbeAt(apiBase, ...args) {
   return new Promise((resolve, reject) => {
-    const child = spawn("python3", [probe, "--compact", ...args, "--api-base", base],
+    const child = spawn("python3", [probe, "--compact", ...args, "--api-base", apiBase],
                         { stdio: ["ignore", "pipe", "pipe"],
                           env: { ...process.env, PAPERCLIP_DATA_DIR: dataDir,
                                  XDG_STATE_HOME: path.join(dataDir, "state") } })
@@ -762,6 +766,20 @@ await group("the owner's stop is a state, and running through it is a fault", as
     assert.equal(report.state, "off", "down while stopped on purpose is not a fault")
     assert.equal(report.stoppedByUser, true)
     assert.equal(report.attention, 0)
+
+    // Nothing listening is what the stop asked for: no problem line under it.
+    const closed = http.createServer()
+    await new Promise((resolve) => closed.listen(0, "127.0.0.1", resolve))
+    const closedBase = "http://127.0.0.1:" + closed.address().port
+    await new Promise((resolve) => closed.close(resolve))
+    report = await runProbeAt(closedBase)
+    assert.equal(report.state, "off")
+    assert.deepEqual(report.problems, [], "a stop on purpose lists no problem")
+    fs.rmSync(marker, { force: true })
+    report = await runProbeAt(closedBase)
+    assert.equal(report.state, "stopped")
+    assert.equal(report.problems.length, 1, "down without a stop still says why")
+    fs.writeFileSync(marker, "\n")
 
     routes["GET /api/health"] = { status: 200, body: { status: "ok", version: "test" } }
     routes["GET /api/companies"] = { status: 200, body: { companies: [] } }

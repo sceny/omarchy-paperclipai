@@ -423,6 +423,7 @@ class Api:
         self.uid_lookup = uid_lookup
         self.auth_required = False
         self.last_error = ""
+        self.last_code = ""
         # "untrusted" or "insecure" once requests were withheld from this base.
         self.untrusted = ""
 
@@ -435,6 +436,7 @@ class Api:
             if reply.status in (401, 403):
                 self.auth_required = True
             self.last_error = "%s on %s" % (reply.error, path)
+            self.last_code = reply.code
             return None
         try:
             return json.loads(reply.raw.decode("utf-8", "replace"))
@@ -1040,6 +1042,9 @@ def probe(args: argparse.Namespace) -> int:
         report["moving"] = report["moving"][:items]
 
     derive_state(report, stop_age(time.time()))
+    if report["state"] == "off" and api.last_code == "no-listener":
+        # Nothing listening is what the owner's stop asked for, not a problem.
+        report["problems"] = [p for p in report["problems"] if p != api.last_error]
     if not report["webapp"]["installed"] and report["reachable"]:
         report["problems"].append("No web app launcher yet (run omarchy-paperclip-webapp)")
 
