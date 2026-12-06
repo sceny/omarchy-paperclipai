@@ -23,12 +23,17 @@ run python3 test/test_private_text.py
 run python3 test/test_tree_data.py
 run python3 test/test_shell_argv.py
 run python3 test/test_process_lists.py
+run python3 test/test_pipefail_grep.py
 run python3 test/test_state.py
 run python3 test/test_notify.py
 run python3 test/test_service.py
 run bash test/test_follow_develop.sh
 run python3 test/test_loaded_code.py
 run python3 test/test_release_prepare.py
+run python3 test/test_release_head.py
+run python3 test/test_develop_sync.py
 run python3 test/test_public_text.py
+run python3 test/test_workflows.py
+run bash dev/regression.sh --self-check
 
 exit "$failed"

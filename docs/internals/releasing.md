@@ -28,20 +28,21 @@ this template. `X.Y.Z` is the version.
 
 | Kind | When | Branch | Pull request into |
 |---|---|---|---|
-| **minor** | a new feature on `develop` | `release-X.Y.Z` from `develop` | `develop`, then `develop` into `main` |
+| **minor** | a new feature on `develop` | `release-X.Y.Z` from `develop` | the release head (below) into `main` |
 | **patch** | fixes only on `develop` | the same as minor | the same as minor |
 | **urgent** | a fix users need now, or a maintainer's finding on the marketplace issue; only after the owner's go for it | `fix-X.Y.Z` from `main` | `main`, then `main` into `develop` |
 
 | # | Task | Role | After | Done when |
 |---|---|---|---|---|
-| R0 | the release (holds the status page) | the plugin manager | R1 to R7 | the freeze check is clean, the release is published, the marketplace issue is filed or not needed, both trackers are closed |
+| R0 | the release (holds the status page) | the plugin manager | R1 to R8 | the freeze check is clean, the release is published, the marketplace issue is filed or not needed, both trackers are closed |
 | R1 | prepare: `dev/release-prepare X.Y.Z` (version, CHANGELOG section, branch); for urgent, the fix itself is on this pull request | Panel Engineer | | the head has the version and its CHANGELOG section (`dev/release-notes` prints it); `test` is green on the first push |
 | R2 | review with security check (the regular pull-request review) | Panel QA | R1 | PASS on the candidate SHA; for minor and patch, merged into `develop` |
 | R3 | regression in the rig, cold install, upgrade from the live tag, marketplace check by hand | Plugin DevOps runs, Panel QA gives the verdict | R2 | the regression record is PASS on the candidate SHA, with the *needs the owner's setup* list, which holds every open `needs-owner-setup` issue; the marketplace check passed on the candidate |
 | R4 | release security review: the whole plugin, plus `last-tag..candidate` | the Plugin Security Reviewer | R2 | PASS on the candidate SHA; a FAIL rejects the candidate |
-| R5 | the owner's machine on the candidate | Plugin DevOps | R3, R4 | the owner's folder is at the SHA and the shell is restarted after (*The owner's request*) |
+| R5 | the owner's machine on the candidate | Plugin DevOps | R3, R4 | the owner's folder is at the SHA and the shell is restarted after (*The owner's request*); the back date is on R0's status page |
 | R6 | the owner's go: the status page and nothing else | the chief of staff carries it to the owner | R5 | the owner said go or no for that SHA |
-| R7 | merge, tag, publish, back to `develop` (*Releasing* steps 2 and 3; the owner's machine back to `develop`) | Plugin DevOps | R6 | tag `vX.Y.Z` on a merge commit, never a squash; the release is published; `develop` is level with `main` |
+| R7 | merge, tag, publish, back to `develop` (*Releasing* steps 2 and 3) | Plugin DevOps | R6 | tag `vX.Y.Z` on a merge commit, never a squash; the release is published; `develop` is level with `main` |
+| R8 | the owner's machine back on `develop` (*The owner's request*) | Plugin DevOps | R5 | the folder is on `develop`, `follow-develop`'s next line for it reads `updated` or `up-to-date`, and `dev/loaded-code` exits 0, by the back date at the latest |
 
 On R0, the plugin manager then files or edits the marketplace issue and opens
 the `marketplace-review` tracking issue (*Releasing* step 4) and runs the
@@ -51,6 +52,11 @@ is a named step for the chief of staff, once, in this chain.
 - **The candidate is the head of R1's pull request when R2 passes.** R3 and R4
   start only then. A new commit on it voids R2 to R6: each runs again on the
   new head, and no task is created.
+- **R8 runs on the first of four events:** the owner's go, the owner's no,
+  the back date, or the owner asking for `develop`'s changes. Plugin DevOps
+  keeps it `in_progress` from R5's close with an issue monitor on the back
+  date, so the date wakes it with nobody watching. When R8 runs before the
+  go, the open request is void: a new go request waits for R5 again.
 - **R4 is always the full review.** Its kind is never decided per release.
 - **R6 is asked only when the status page reads PASS for R2, R3, R4 and R5, all
   on one SHA.**
@@ -88,7 +94,7 @@ passed. It holds nothing private beyond what the tasks already hold.
 | Cold install, upgrade from vLAST | R3 | PASS / FAIL / not yet | `<sha>` |
 | Marketplace check by hand | R3 | PASS / FAIL / not yet | `<sha>` |
 | Release security review | R4 | PASS / FAIL / not yet | `<sha>` |
-| Owner's machine on the candidate | R5 | done / not yet | `<sha>` |
+| Owner's machine on the candidate, until `<back date>` | R5 | done / not yet | `<sha>` |
 
 ## Needs the owner's setup (for the owner)
 - <item>, or *none*
@@ -133,6 +139,48 @@ on `main` allows that method only, so GitHub refuses a squash or a rebase before
 the merge. The `release` run on `main` checks it again after tagging, as a
 second check: a single-parent commit fails there.
 
+## The release head: `dev/release-head`
+
+A pull request into `main` reads every commit it brings. From `develop`, that is
+every commit `develop` has and `main` does not, so a commit already public on
+`develop` is read again on each release, and one whose text a later check
+rejects blocks the release. The release head avoids that: one commit on `main`
+whose tree is the candidate's, and whose message is written for it.
+
+```bash
+dev/release-head 0.3.0    # release-head-0.3.0: parent origin/main, tree of origin/develop
+git push -u origin release-head-0.3.0
+gh pr create --base main --head release-head-0.3.0 --title "Release 0.3.0"
+git rev-parse release-head-0.3.0^{tree}    # must equal the next line
+git rev-parse origin/develop^{tree}
+```
+
+- It refuses a `manifest.json` on `origin/develop` whose version is not `X.Y.Z`,
+  a `CHANGELOG.md` there with no section for it, a version already tagged here
+  or on origin, and a branch that exists. It does not touch the working tree.
+- The tree equality is checked before the merge. A different tree means
+  `develop` moved after the script ran: run `dev/release-head` again, on the new
+  head, and the checks of the candidate run on the new SHA.
+- The merge is the one into `main` in *Releasing* step 2. The `release` run then
+  merges `main` into `develop` with a merge commit, because a release head leaves
+  `develop` with commits `main` does not have (`dev/develop-sync` makes that
+  commit; a conflict fails the run, it never only warns). Once the run is done,
+  `git merge-base --is-ancestor origin/main origin/develop` exits 0.
+  `develop` takes only a commit with a `public-text` status, and GitHub takes a
+  status only on a commit it has, so the run pushes that merge to a
+  `develop-sync-X.Y.Z` branch, sets the status, pushes it to `develop` and
+  deletes the branch. Tested in `test/test_develop_sync.py`.
+- The run uses the `release.yml` of the commit pushed to `main`, not
+  `develop`'s: a fix to the release run works from the release that carries it.
+  0.3.0 was cut before the merge above existed, so its run only warned and
+  `develop` was brought level by hand.
+- A back-merge made by hand (a conflict the run cannot merge) is on a branch
+  named `merge-main-X.Y.Z-into-develop`, never a task's branch: GitHub's merge
+  message names the head branch, and `develop`'s `public-text` check reads that
+  message.
+- Tested in `test/test_release_head.py`, which builds the case in a throwaway
+  repository: the commit that fails on `develop` passes on the release head.
+
 ## Every pull request
 
 Run the checks with `test/run_all.sh`. A pull request that breaks one is not
@@ -149,8 +197,12 @@ at the call catches the next variant.
 1. **Values from outside never reach a command as an option or a page as markup.**
    Every value from the API or from agents (titles, details, names, `whyNow`)
    passed to a CLI is neutralised against option parsing (no leading `-`), and
-   is escaped wherever it is rendered as markup. A url from the API opens only
-   on the API's own origin (scheme, host and port). A notification's words go
+   is escaped wherever it is rendered as markup. Text from the instance that
+   reaches a notification body is checked against the daemon's own renderer,
+   not against our escape (the vendored `Markup.render` in
+   `test/vendor/omarchy-notifications/`). A url from the API opens only
+   on the API's own origin (scheme, host and port), and never with a control
+   character in it. A notification's words go
    to the daemon over D-Bus from stdin, not on a command line.
    Check: [`test/test_model.mjs`](../../test/test_model.mjs) (notification text),
    [`test/test_notify.py`](../../test/test_notify.py) (notification over D-Bus),
@@ -163,9 +215,12 @@ at the call catches the next variant.
    Check: [`test/test_doctor_session.mjs`](../../test/test_doctor_session.mjs).
 3. **HTTP clients are boxed in.**
    They follow no redirects, cap response size, and send nothing, token or not,
-   except to an own-uid loopback listener or over https.
+   except to an own-uid loopback listener or over https. An id goes into a
+   request path only in the server's id shape (letters, digits, `-`, `_`); any
+   other text in a path is quoted.
    Check: [`test/test_transport.py`](../../test/test_transport.py),
-   [`test/test_transport.mjs`](../../test/test_transport.mjs).
+   [`test/test_transport.mjs`](../../test/test_transport.mjs),
+   [`test/test_inbox.mjs`](../../test/test_inbox.mjs).
 4. **State is private and does not pile up.**
    Files under the state directory are created with umask 077. Private text has
    a retention limit; a token file others can read is not used.
@@ -209,14 +264,31 @@ at the call catches the next variant.
    process of its service, and its command line carries the agent's key and the
    text it is sending. Nothing in `bin/`, `lib/` or `skills/` runs a tool that
    prints processes or their command lines (`systemctl status`, `systemd-cgls`,
-   `ps`, `pgrep -a`, `/proc/<pid>/cmdline` or `environ`, `ss -p`, `netstat -p`)
-   unless the line is on the allowlist with a reason. The doctor reads the
+   `loginctl user-status` or `session-status`, `ps`, `pgrep -a`, `top`,
+   `/proc/<pid>/cmdline` or `environ`, `ss -p`, `netstat -p`, with `-p` in any
+   flag), in a shell line, by its path (`/usr/bin/ps`), after a prefix (`sudo`,
+   `timeout 5`) or as an argv list (`subprocess.run(["ps", "aux"])`), unless the line is on the allowlist with
+   a reason. The doctor reads the
    service through `systemctl show` and a fixed list of properties, never
    `ExecStart` or `Environment`. A crash of the redacted probe names only the
    exception's type, and a number from the server is read as a number or as 0.
    Check: [`test/test_process_lists.py`](../../test/test_process_lists.py),
    [`test/test_doctor_session.mjs`](../../test/test_doctor_session.mjs),
    [`test/test_transport.py`](../../test/test_transport.py).
+11. **Workflows hold no more access than they need, and no event text reaches a script.**
+   No workflow runs on `pull_request_target` or `workflow_run`. The top-level
+   `permissions` are read-only, and a job's write scope is on the reviewed list in
+   the test with its reason. A `${{ github.event.* }}`, `github.head_ref` or
+   `inputs.*` value is read through `env:`, never inside a `run:` line. Each
+   `uses:` is pinned to a commit or a tag.
+   Check: [`test/test_workflows.py`](../../test/test_workflows.py).
+12. **What the shell keeps across polls has a bound.**
+   Any map or list the shell keeps from one poll to the next, keyed by data
+   from the instance (row keys, run ids), has a size bound that does not depend
+   on how long the shell runs or how many ids the instance makes up, and a test
+   that drives it past the bound. A cut list cannot say a row is gone, so it is
+   no bound.
+   Check: [`test/test_model.mjs`](../../test/test_model.mjs).
 
 A line marked `pending` has no check yet; the task named there adds it and
 changes the line. `test/test_security_rules.py` fails when a line has neither a
@@ -229,30 +301,52 @@ apart.
 `dev/public-text-check` holds the rules in `dev/public-text-rules.json` and
 fails the `public-text` check on a pull request whose body, comment, review or
 review comment: names the setup (`public-text-environment`: the tools, paths,
-test counts, task numbers); says something is left with no issue reference in
-its bullet or paragraph (`open-item-no-owner`); or names another repository's
-issue without its owner (`unlinked-reference`). The failure names the text's
+test counts and tallies, task numbers, this computer as the place we ran, HTML
+comments included); says something is left with no issue reference in its
+bullet or paragraph (`open-item-no-owner`, a review note that does not block
+included); or names another repository's issue so that GitHub does not link it
+(`unlinked-reference`: no owner, or the repository apart from its `#n`). The failure names the text's
 URL, the check and the rule. In CI the run log does not print the matched words,
 since a log is public; `dev/public-text-check --pr N` run locally prints them. The
 author or reviewer edits the text and the check runs again on the edit. Every run reads all the pull request's text
 through the API, so a plain comment is read on the next run of any event.
+An issue is public text on the same rules: its title, body and comments are read
+when it is opened or edited and when a comment on it is written
+(`dev/public-text-check --issue N` reads one by hand). Like a comment's, an
+issue's run takes effect only once `main` carries the workflow.
 
 - Paperclip is this plugin's product: only the words for the tracker that
   runs our work (`Paperclip task`, `board`, `ticket`, `heartbeat`) fail.
+- A pull request that changes the rules may quote their words (`quoted`) in
+  its body and commits only, never in a review or a comment.
 - A pull request about a tool may name it (`allowed_when_changed`); a pattern
   that catches a product word gets an exception in the rules file and a case
   in `test/test_public_text.py`, which holds a failing example of every class.
+- An exception by span (`unless_span`) blanks only the words it matches, so a
+  marker elsewhere on the same line still fails.
+- An exception by words (`unless_near`) looks at four words either side of
+  the match, inside its sentence; a leak within four words of an exempting
+  word still passes, and the review reads for it.
+- The release notes (`CHANGELOG.md`) are public text too: the private-text
+  patterns `public_files` names read them on every run.
 - The same rules check the standing texts (`AGENTS.md`, `docs/internals/`) for
-  task numbers, dates and the owner's words as history, in the unit tests
+  task numbers, dates and the owner's words as history, and for another
+  repository's issue that GitHub does not link, in the unit tests
   (`dev/public-text-check --standing`).
 - `public-text` is a required status check on `develop`, behind two gates that
   both hold admins too: branch protection (`enforce_admins` on) and the
-  repository ruleset `develop requires public-text` (no bypass actor). A direct
-  push to `develop` is refused, so the `release` workflow posts a `public-text`
-  success status on the `main` commit it brings `develop` level with (a push to
-  `main` has no pull request text).
-- The checker and its rules are the same files as in `sceny/omarchy-devices`;
-  a change to a class goes to both repositories.
+  repository ruleset `develop requires public-text` (its only bypass actor is the
+  deploy key that the `release` run pushes with). A direct push to `develop` is
+  refused, so the `release` workflow posts a `public-text` success status on the
+  commit it pushes to `develop` (a push to `main` has no pull request text).
+- The checker is the same file as in `sceny/omarchy-devices`, and the rules
+  differ only in each repository's own lines (`LOCAL_RULES` in the checker:
+  the repository's name, the `paperclip` pattern, the plugin id in the path
+  exceptions, `test/` against `tests/`). A change to a class goes to both
+  repositories. The `test` job fails when they drift
+  (`dev/public-text-check --twin`): it passes when they match the other
+  repository's `develop` or the head of one of its open pull requests, so the
+  pair lands one pull request at a time.
 
 ## Every pull request into `main`: the marketplace's checks
 
@@ -379,14 +473,26 @@ user's one step, and no package is asked for twice. Each step is a row with its
 evidence, and what the rig cannot prove goes on the *needs the owner's setup*
 list.
 
-**Upgrade.** The live tag's own snooze writer makes the state an older install
-leaves; it is kept as `test/fixtures/snooze-v0.2.0.json` and regenerated only
-when the writer's format changes. The candidate's `snooze get` reads it back
-unchanged, and reading it writes nothing. This checks the state the tag left,
-not the tag's code running an upgrade: a live-tag install in the sandbox is not
-automated yet. Then `dev/loaded-code` checks that the shell answers over IPC
-with the candidate's files: a QML error takes the whole widget off the bar, and
-it can be logged after a quick log check has already passed.
+**Upgrade.** `dev/regression.json` asks for the live tag (`"upgrade_from":
+"live-tag"`), so `dev/regression` gives the run the commit of the latest
+release as a second read-only archive (`dev/sandbox run --base`), and the script
+finds its tree in `$SANDBOX_BASE`. The script installs it as a user does
+(`dev/rig install --tree`), restarts the shell, and has that release's own panel
+snooze through its IPC, so its own writer leaves the state. Then `dev/rig
+upgrade` puts the candidate on the package repo as its next commit and runs
+`omarchy plugin update --yes`, the user's upgrade, and the shell is restarted.
+The rows: the live tag installs at its version; it writes a one-hour snooze;
+the upgrade lands the candidate's version; the upgrade and the candidate's
+start leave the state's bytes as they were; the candidate's `snooze get` prints
+them and its panel reads the snooze (`focus` with Omarchy awake answers the
+mode and writes nothing). A run without the base fails the upgrade row. Then
+`dev/loaded-code` checks that the shell answers over IPC with the installed
+files: a QML error takes the whole widget off the bar, and it can be logged
+after a quick log check has already passed.
+
+The rows *Snooze from the v0.2.0 fixture* and *Snooze read is not a write* read
+`test/fixtures/snooze-v0.2.0.json`, the state the v0.2.0 writer made, and are
+kept while users may still hold it.
 
 Each result is a row of the regression record.
 
@@ -463,8 +569,16 @@ rule for every release closing, not for one version.
   loaded plugin), and the panel answers over IPC: `dev/loaded-code <plugin
   folder>` exits 0 on the owner's machine. Plugin DevOps does this, never a
   command the owner pastes and runs.
-- **Back to `develop`.** After the checks, the owner's machine goes back to
-  `develop` the same way, so `dev/follow-develop` follows it again.
+- **A back date.** The folder stays on the candidate only while the request
+  is open, and never past the back date the request names: 3 days after the
+  request unless the release task sets another. The request says the folder
+  is pinned to the SHA and until when. While it is pinned, `follow-develop`
+  skips it and the owner sees none of `develop`'s changes.
+- **Back to `develop`** (R8) on the first of: the go, a no, the back date,
+  or the owner asking for `develop`'s changes. Plugin DevOps does it the same
+  way: folder, restart, `dev/loaded-code`, so `dev/follow-develop` follows it
+  again. Back on `develop` before the go, the request is void and a new one
+  waits for the folder on the candidate again.
 - **Once, with every item.** The request holds the regression record, the
   security verdict and the whole *needs the owner's setup* list. The owner
   installs and runs nothing; they only use their desktop and answer.

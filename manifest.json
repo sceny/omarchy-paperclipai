@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "sceny.paperclipai",
   "name": "Paperclip",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "author": "Sceny",
   "license": "MIT",
   "homepage": "https://github.com/sceny/omarchy-paperclipai",
@@ -25,7 +25,7 @@
       "autoStart": "On",
       "showCount": "On",
       "animations": "On",
-      "refreshIntervalSec": 20,
+      "refreshIntervalSec": 60,
       "instance": "",
       "apiBase": ""
     },
@@ -36,7 +36,7 @@
         "label": "Desktop notifications",
         "options": ["Off", "Needs-me", "Everything"],
         "defaultValue": "Needs-me",
-        "description": "Needs-me: something waits on you, a run failed, or the instance died. Everything: also when the instance starts and agents pick up work. Notifications live in Omarchy's notification centre, which is where their history is."
+        "description": "Needs-me: only a decision that waits for you (an approval, a question or confirmation from an agent, a join request). Everything: also reviews, blockers, failed runs, the instance stopping or starting, and agents picking up work. Notifications live in Omarchy's notification centre, which is where their history is."
       },
       {
         "key": "inboxFilter",
@@ -87,8 +87,8 @@
         "min": 5,
         "max": 600,
         "step": 5,
-        "defaultValue": 20,
-        "description": "The open panel refreshes at least every 10 seconds."
+        "defaultValue": 60,
+        "description": "The open panel refreshes at least every 20 seconds."
       },
       {
         "key": "instance",

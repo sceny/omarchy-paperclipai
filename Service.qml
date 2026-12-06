@@ -50,7 +50,7 @@ Item {
   // Off leaves the layout and the colors alone and only removes the motion,
   // for people who find animated chrome distracting.
   readonly property bool animations: String(setting("animations", "On")) !== "Off"
-  readonly property int refreshIntervalSec: intSetting("refreshIntervalSec", 20, 5, 600)
+  readonly property int refreshIntervalSec: intSetting("refreshIntervalSec", Model.REFRESH_DEFAULT_SEC, 5, 600)
   readonly property string instanceState: String(report ? report.state : "unknown")
   readonly property int attention: report ? report.attention : 0
   readonly property int working: report ? report.working : 0
@@ -86,7 +86,11 @@ Item {
   property double _lastAutoStartAsk: 0
 
   property var _seenKeys: ({})
+  property double _backlogSince: 0
   property var _previousReport: null
+  // A refresh asked for while the probe runs with other arguments: the panel
+  // opened during a closed bar's read. One more read follows that one.
+  property bool _refreshAgain: false
 
   // Writes run one at a time through this queue. Clearing a group of thirteen
   // is thirteen calls, and thirteen agent runs starting at once is not a thing
@@ -124,16 +128,22 @@ Item {
   }
 
   function refresh() {
-    if (statusProcess.running || pluginDir === "") return
-    refreshing = true
+    if (pluginDir === "") return
     // The closed bar only needs the counts and enough rows to colour the
     // bubble and raise notifications; the open panel needs rows to list. The
     // count is the whole feed either way, so this changes what is drawn and
     // never what is counted.
-    statusProcess.command = ["python3", statusScript, "--compact",
-                             "--items", "6",
-                             "--inbox-items", panelOpen ? "60" : "20",
-                             "--inbox-filter", inboxFilter].concat(instanceArgv())
+    var argv = ["python3", statusScript, "--compact",
+               "--items", "6",
+               "--inbox-items", panelOpen ? "60" : "20",
+               "--inbox-filter", Model.probeInboxFilter(inboxFilter, panelOpen)].concat(instanceArgv())
+    if (statusProcess.running) {
+      if (JSON.stringify(argv) !== JSON.stringify(statusProcess.command)) _refreshAgain = true
+      return
+    }
+    _refreshAgain = false
+    refreshing = true
+    statusProcess.command = argv
     statusProcess.running = true
   }
 
@@ -146,8 +156,9 @@ Item {
     }
     lastError = ""
     clock = Date.now()
-    var diff = Model.diffNotifications(_previousReport, parsed, notifyLevel, _seenKeys)
+    var diff = Model.diffNotifications(_previousReport, parsed, notifyLevel, _seenKeys, _backlogSince)
     _seenKeys = diff.seen
+    _backlogSince = diff.since
     // A snoozed plugin still marks what it saw as seen, so waking it up is
     // never a replay of everything that happened in the meantime.
     if (quiet.toasts) {
@@ -170,6 +181,10 @@ Item {
     _wasUp = step.wasUp
     if (step.action === "mark-stopped") {
       Util.execArgv([serviceScript, "mark-stopped", "--session", shellSession])
+      return
+    }
+    if (step.action === "mark-running") {
+      Util.execArgv([serviceScript, "mark-running", "--session", shellSession])
       return
     }
     if (step.action !== "start") return
@@ -654,7 +669,7 @@ Item {
 
   Timer {
     id: refreshTimer
-    interval: (root.panelOpen ? Math.min(root.refreshIntervalSec, 10) : root.refreshIntervalSec) * 1000
+    interval: Model.refreshIntervalMs(root.refreshIntervalSec, root.panelOpen)
     repeat: true
     running: root.pluginDir !== ""
     triggeredOnStart: true
@@ -784,6 +799,7 @@ Item {
     stderr: StdioCollector { id: statusErr; waitForEnd: true }
     onExited: function(exitCode) {
       root.refreshing = false
+      if (root._refreshAgain) Qt.callLater(root.refresh)
       var text = String(statusOut.text || "")
       if (text === "" && exitCode !== 0) {
         root.lastError = String(statusErr.text || "The status probe failed.").split("\n")[0]

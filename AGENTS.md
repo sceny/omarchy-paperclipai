@@ -35,7 +35,9 @@ only inside it, on its own image with a throwaway Paperclip instance
    never run the rig on the host. Use the sandbox. A session is always stopped
    (`dev/sandbox dev --session <id> stop`, then `dev/sandbox verify-clean`).
 6. Never leave an install on a feature branch for a live check; the
-   `follow-develop` timer then stops following. Use the sandbox's rig.
+   `follow-develop` timer then stops following. Use the sandbox's rig. The
+   owner's install is off `develop` only on a release candidate, until that
+   release's back date (*Releasing*, 1c).
 7. Nothing private in the repository, a commit or a pull request: no tokens,
    instance ids, company or agent names, host names or inbox text. Examples and
    tests use made-up values.
@@ -91,24 +93,49 @@ The `public-text` check runs on every pull request (a required status check on
 ours, leave nothing open without an issue and name no other repository's issue
 without its owner. Write them so (`docs/internals/releasing.md`, *Public text
 of a pull request*); `dev/public-text-check --pr N` (with `GITHUB_TOKEN`)
-reads a pull request's text against the rules.
+reads a pull request's text against the rules, `--issue N` an issue's: an
+issue's title, body and comments are public text on the same rules.
 
 A review is posted with `gh pr review <n> --comment --body …`, never `gh pr
 comment`. Until `main` carries `public-text.yml`, only a review starts
 `public-text` on the pull request's head; a plain comment does not.
 
-`develop` merges through a merge queue, so `gh pr merge` is refused. Merge by
-adding the pull request to the queue:
+`develop` merges through a merge queue, so `gh pr merge` is refused. After the
+review, wait until `gh pr checks <n> --required` shows the `public-text` run
+the review started as finished (seconds): the queue refuses a pull request
+while a required check is in progress. If that run failed, edit the review and
+wait for the next run. Then merge by adding the pull request to the queue:
 
 ```sh
 gh api graphql -f query='mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){mergeQueueEntry{state}}}' \
   -f id="$(gh pr view <n> --json id --jq .id)"
 ```
 
-The queue runs `public-text` again when the merge is asked for, and that run
-reads every comment and review posted until then. A pull request whose text
-fails leaves the queue unmerged. There is no need to wait for the run a review
-started before you add the pull request to the queue.
+An `UNPROCESSABLE` answer that names a check `in progress` means the run is not
+finished: add it again when it is. The queue runs `public-text` again when the
+merge is asked for, and that run reads every comment and review posted until
+then. A pull request whose text fails leaves the queue unmerged: fix the text
+and add it again.
+
+A pull request goes into the queue only on a review that counts: by someone
+other than its author, submitted before the merge, on the head that merges
+(after its last commit). A push after the review voids it; the author's own
+reviews never count. Every pull request and review here is posted under one
+GitHub login, so the login does not tell them apart: the first line of the
+pull request's body and of each review names who wrote it
+(`<!-- session:<name> -->`), and a review counts when its name differs from
+the pull request's. A review without that line does not count. Check before
+adding it to the queue:
+
+```sh
+gh api repos/sceny/omarchy-paperclipai/pulls/<n>/reviews --jq '.[]|[.submitted_at,.commit_id,(.body|split("\n")[0])]'
+gh pr view <n> --json body,headRefOid --jq '[(.body|split("\n")[0]),.headRefOid]'
+```
+
+A drill pull request (a test of the queue or the merge) carries no real
+change: it changes a scratch file and reverts it in the same drill. A drill
+that cannot run without a real change gets that review on the drill head
+before the merge is asked for.
 
 ## Releasing
 
@@ -120,7 +147,7 @@ in order; the detail, the checklist and the record templates are in
 - **Every release runs the same chain**, created together at the start
   (`docs/internals/releasing.md`, *The release template*). Three kinds: a
   **minor** (a new feature) and a **patch** (fixes only) are a `release-X.Y.Z`
-  branch from `develop`, into `develop` and then `develop` into `main`; an
+  branch from `develop`, into `develop`, then the release head into `main`; an
   **urgent** fix (needed by users now, or a maintainer's finding) is a
   `fix-X.Y.Z` branch from `main`, into `main` and then `main` into `develop`,
   only after the owner's go. The chain: prepare (`dev/release-prepare`), the
@@ -208,36 +235,48 @@ in order; the detail, the checklist and the record templates are in
    candidate SHA**. The request names that SHA. A new commit on the candidate
    voids every check and any open request: they run again on the new head
    before anyone asks. Before the request the owner's machine runs that SHA
-   (folder at the SHA, shell restarted after), put there by Plugin DevOps;
-   afterwards it goes back to `develop` the same way. The owner is not asked to
+   (folder at the SHA, shell restarted after), put there by Plugin DevOps,
+   until a back date the request names (3 days after it unless the release
+   task sets another). The request says the folder is pinned and until when.
+   Plugin DevOps puts it back on `develop` the same way on the first of: the
+   go, a no, the back date, or the owner asking for `develop`'s changes; back
+   before the go, the request is void. The owner is not asked to
    install, paste or run anything (`docs/internals/releasing.md`, *The owner's
    request*).
 1d. **The owner's go, for this release.** Nothing touches `main` (a merge, a
    tag, a release) and nothing is filed on or edited in the Omarchy marketplace
    before the owner has said go for this release, after 1c. A go for one
    release is not a go for the next; an urgent fix for users needs its own.
-2. **Merge `develop` into `main`** through a pull request titled
-   *Release X.Y.Z* (`gh pr create --base main --head develop`), CI green,
-   merged with a merge commit, never squashed, so both branches keep one
-   history (a single-parent commit on `main` fails the `release` run after it
+2. **Merge the release head into `main`.** `dev/release-head X.Y.Z` makes
+   `release-head-X.Y.Z`: one commit on `origin/main` whose tree is
+   `origin/develop`'s (*The release head* in `docs/internals/releasing.md`).
+   Push it and open a pull request titled *Release X.Y.Z* into `main`
+   (`gh pr create --base main --head release-head-X.Y.Z`). Its tree equals the
+   candidate's before the merge, CI green, merged with a merge commit, never
+   squashed (a single-parent commit on `main` fails the `release` run after it
    tags). The `check` job of the `release` workflow fails while the version in
    `manifest.json` is already tagged or has no CHANGELOG section with entries.
    The `marketplace-check` job runs the marketplace's own validation and
    security baseline on the same head and fails where its bots would
    (`docs/internals/releasing.md`).
 3. **The `release` workflow tags and publishes** when the merge lands on
-   `main`: it tags the merge commit `vX.Y.Z`, publishes the release with that
-   CHANGELOG section as its notes, and brings `develop` level with `main`.
-   Its publish job waits in environment `release` for the owner's approval,
-   given only after the go is on the release status page.
+   `main`: it tags the merge commit `vX.Y.Z` and publishes the release with
+   that CHANGELOG section as its notes. It brings `develop` level with `main`:
+   a fast-forward, or after a release head a merge commit of `main` into
+   `develop` that the run makes and pushes. Its publish job waits in
+   environment `release` for the owner's approval, given only after the go is
+   on the release status page.
    Check it ran (`gh run list --workflow release --limit 1`,
    `gh release view vX.Y.Z`). If it failed, do what it does by hand:
 
    ```bash
    git tag -a vX.Y.Z -m "Paperclip X.Y.Z" origin/main && git push origin vX.Y.Z
    gh release create vX.Y.Z --title "Paperclip X.Y.Z" --notes-file notes.md --verify-tag --latest
-   git fetch origin && git switch develop && git merge --ff-only origin/main && git push
    ```
+
+   A back-merge of `main` into `develop` made by hand is on a branch named
+   `merge-main-X.Y.Z-into-develop`, never a task's branch (`docs/internals/releasing.md`,
+   *The release head*).
 
 4. **Request the marketplace review** (`omacom/omarchy-plugin-marketplace`)
    once the release is published and the owner has said go for the request
@@ -342,6 +381,7 @@ in order; the detail, the checklist and the record templates are in
 | `dev/loaded-code` | exit 0 when the running shell has the plugin's IPC functions; 1 means restart the shell |
 | `dev/sync-skills` | refresh `skills/` from an upstream checkout |
 | `dev/release-prepare` | make the release branch: version and CHANGELOG section |
+| `dev/develop-sync` | the `release` workflow's commit that brings `develop` level with `main` |
 | `dev/release-notes` | the `release` workflow's reading of the version and its CHANGELOG section |
 | `dev/marketplace-check.mjs` | the marketplace's own checks on one commit |
 | `CHANGELOG.md` | what's new, each version's notes |
