@@ -6,7 +6,18 @@ Each version, newest first, grouped by what it touches. `omarchy plugin
 update sceny.paperclipai` brings the latest; each is a tag (`vX.Y.Z`) and a
 GitHub release with these notes.
 
-## Unreleased
+## 0.4.0 — 2026-12-06
+
+### Highlights
+
+- **A stop that lasts**: Stop is now a state that holds across shell
+  restarts, logout and reboot, until you press Start. A Paperclip started
+  anyway while stopped is flagged, with *Keep it running* to end the stop.
+- **A stop that stays quiet**: while stopped, the mark is dimmed and still,
+  nothing toasts, and the plugin looks once every five minutes instead of
+  polling.
+- **A calmer bar**: the mark breathes only briefly when something comes to
+  need you, and fewer processes run in the background.
 
 ### Fixes
 
@@ -30,6 +41,9 @@ GitHub release with these notes.
 
 ### Upgrading
 
+- **Stop now also disables start at login**: it disables
+  `paperclipai.service`, so Paperclip stays stopped after logout and reboot.
+  Start (or `omarchy-paperclip-service start`) enables it again.
 - A stop made before this version holds as before, and now also across shell
   restarts: press Start once to have Paperclip run and start at login again.
 
