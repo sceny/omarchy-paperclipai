@@ -231,8 +231,31 @@ check "every new commit judged against develop, then taken" \
 on_main=$(git -C "$T/p.gate.git" rev-parse main); merged=$(git -C "$T/p.gate.git" rev-parse develop)
 : >"$T/checked"
 gate
-check "a commit already on main is not judged; the merge into develop is" \
-  '! grep -q "$on_main" $T/checked && grep -q "$merged" $T/checked && [[ $(git -C $G rev-parse HEAD) == $merged ]]'
+check "a commit already on main is not judged; a merge of main that adds nothing is not either" \
+  '! grep -q "$on_main" $T/checked && ! grep -q "$merged" $T/checked && [[ $(git -C $G rev-parse HEAD) == $merged ]]'
+
+# A release: dev/develop-sync's commit brings develop level with main. It is taken
+# without a check of its own; a merge whose tree differs from its parents' merge
+# is judged, and a failed judgement keeps it out.
+W=$T/work/p.gate
+( cd "$W" && git switch -q main && echo r >r && git add r && git commit -qm "release" && git push -q origin main \
+  && git switch -q develop && echo d >d && git add d && git commit -qm "develop only" && git push -q origin develop )
+dev_only=$(git -C "$W" rev-parse develop)
+release=$(git -C "$W" commit-tree "$(git -C "$W" merge-tree --write-tree develop origin/main | head -1)" \
+  -p develop -p origin/main -m "Release: develop brought level with main")
+git -C "$W" push -q origin "$release:refs/heads/develop"
+: >"$T/checked"
+gate
+check "a release merge is taken unjudged; the develop commit before it is judged" \
+  '[[ $(git -C $G rev-parse HEAD) == $release ]] && grep -q "$dev_only" $T/checked && ! grep -q "$release" $T/checked'
+
+bad=$(git -C "$W" commit-tree "$(git -C "$W" rev-parse "$dev_only^{tree}")" -p "$release" -p origin/main -m "Release: with a change")
+git -C "$W" push -q origin "$bad:refs/heads/develop"
+touch "$T/check-fail"; : >"$T/checked"
+gate
+check "a merge that changes its parents' tree is judged, and not taken" \
+  '[[ $(git -C $G rev-parse HEAD) == $release && $(cat $T/rc) == 0 ]] && grep -q "$bad" $T/checked && jq -e "select(.plugin==\"p.gate\" and .result==\"skipped\" and (.detail|test(\"no counting review\")))" $FOLLOW_STATE_DIR/follow-develop.jsonl >/dev/null'
+rm -f "$T/check-fail"
 
 echo "failures: $fails"
 exit $((fails > 0))

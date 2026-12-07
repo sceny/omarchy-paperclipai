@@ -112,6 +112,19 @@ report_skip() {
   return 1
 }
 
+level_merge() {
+  # A merge of main into develop whose tree is what merging its parents gives adds
+  # nothing their own judgement does not cover: dev/develop-sync's release commit.
+  local dir=$1 sha=$2 p1 p2 extra merged tree
+  read -r _ p1 p2 extra < <(git -C "$dir" rev-list --parents -n1 "$sha") || return 1
+  [[ -n $p2 && -z $extra ]] || return 1
+  git -C "$dir" merge-base --is-ancestor "$p1" origin/main ||
+    git -C "$dir" merge-base --is-ancestor "$p2" origin/main || return 1
+  merged=$(git -C "$dir" merge-tree --write-tree "$p1" "$p2" 2>/dev/null) || return 1
+  tree=$(git -C "$dir" rev-parse "$sha^{tree}") || return 1
+  [[ ${merged%%$'\n'*} == "$tree" ]]
+}
+
 judge_new_commits() {
   # Every commit new on develop is judged by the checker of the checkout in use
   # (the copy already trusted), with the read token, which only the environment
@@ -121,6 +134,7 @@ judge_new_commits() {
   git -C "$dir" fetch --quiet origin main || { echo "could not fetch origin/main to judge the new commits"; return 1; }
   for sha in $(git -C "$dir" rev-list --reverse "$old..$new"); do
     git -C "$dir" merge-base --is-ancestor "$sha" origin/main && continue
+    level_merge "$dir" "$sha" && continue
     if ! out=$(GITHUB_TOKEN=$(<"$FOLLOW_TOKEN_FILE") "$check" --commit "$sha" --base "$FOLLOW_BRANCH" 2>&1); then
       echo "commit ${sha:0:7} is not counted-reviewed: ${out##*$'\n'}"
       return 1

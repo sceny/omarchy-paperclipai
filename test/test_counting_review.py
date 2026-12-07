@@ -6,8 +6,10 @@ Each fixture in test/fixtures/counting-review/ is one pull request as the API
 reads it. The check passes only on the one that has a counting review, and names
 the reason on every other.
 """
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import os
 import subprocess
 import sys
@@ -89,6 +91,35 @@ class Workflows(unittest.TestCase):
         checkout = release.index("path: develop-tree")
         self.assertIn("ref: develop\n          path: develop-tree", release)
         self.assertGreater(release.index("python3 develop-tree/dev/counting-review-check --commit"), checkout)
+
+
+class CommitBase(unittest.TestCase):
+    PULL = {"number": 9, "merged_at": "2026-01-01T00:00:00Z", "base": {"ref": "develop"}}
+
+    def check(self, base):
+        saved = module.api, module.read_pull_request
+        module.api = lambda path, token: [self.PULL]
+        module.read_pull_request = lambda repo, number, token: (
+            {"html_url": "https://example.invalid/pull/9", "head": {"sha": "a" * 40}}, [],
+            {"commit": {"committer": {"date": "2026-01-01T00:00:00Z"}}})
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                status = module.check_commit("sceny/omarchy-paperclipai", "b" * 40, base, "token")
+        finally:
+            module.api, module.read_pull_request = saved
+        return status, out.getvalue()
+
+    def test_a_develop_commit_is_not_judged_against_main(self):
+        status, out = self.check("main")
+        self.assertEqual(status, 1)
+        self.assertIn("no pull request into main brought this commit", out)
+
+    def test_a_develop_commit_is_judged_on_its_develop_pull_request(self):
+        status, out = self.check("develop")
+        self.assertEqual(status, 1)
+        self.assertNotIn("no pull request into", out)
+        self.assertIn("https://example.invalid/pull/9", out)
 
 
 class QueueBranch(unittest.TestCase):
