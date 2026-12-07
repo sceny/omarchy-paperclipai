@@ -66,6 +66,31 @@ class SessionLine(unittest.TestCase):
         self.assertEqual(module.session_of("<!-- session:plugin-devops -->\r\nText"), "plugin-devops")
 
 
+def read(*parts):
+    with open(os.path.join(ROOT, *parts), encoding="utf-8") as handle:
+        return handle.read()
+
+
+class Workflows(unittest.TestCase):
+    def test_pull_request_runs_on_the_types_the_docs_name(self):
+        workflow = read(".github", "workflows", "counting-review.yml")
+        self.assertIn("  pull_request:\n    branches: [develop]\n"
+                      "    types: [opened, edited, synchronize, reopened]\n", workflow)
+        self.assertIn("opened, edited, synchronized or reopened",
+                      " ".join(read("docs", "internals", "releasing.md").split()))
+
+    def test_the_check_comes_from_the_base_not_the_pull_request(self):
+        workflow = read(".github", "workflows", "counting-review.yml")
+        self.assertIn("ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}",
+                      workflow)
+
+    def test_the_release_run_takes_the_check_from_develop(self):
+        release = read(".github", "workflows", "release.yml")
+        checkout = release.index("path: develop-tree")
+        self.assertIn("ref: develop\n          path: develop-tree", release)
+        self.assertGreater(release.index("python3 develop-tree/dev/counting-review-check --commit"), checkout)
+
+
 class QueueBranch(unittest.TestCase):
     def test_pull_request_number_from_the_group_ref(self):
         event = {"merge_group": {

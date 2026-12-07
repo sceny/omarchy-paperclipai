@@ -383,6 +383,10 @@ issue's run takes effect only once `main` carries the workflow.
   (`dev/public-text-check --twin`): it passes when they match the other
   repository's `develop` or the head of one of its open pull requests, so the
   pair lands one pull request at a time.
+- The checker runs from the pull request's own tree, not from the base. Its
+  rules let a pull request that changes them quote their words, which only that
+  tree's rules allow; a change to the checker alone differs from the twin and
+  fails the `test` job. `counting-review` has no twin, so it runs from the base.
 
 ## A review that counts: `counting-review`
 
@@ -390,10 +394,14 @@ The rule in *Checks* of `AGENTS.md` is enforced by `dev/counting-review-check`,
 run by `.github/workflows/counting-review.yml`. It is a required status check on
 `develop` in the ruleset `develop requires public-text`, next to `public-text`.
 
-- It runs on a pull request into `develop` (opened, synchronized, reviewed,
-  edited) and on a merge group. A merge group's run reads the pull request its
+- It runs on a pull request into `develop` when it is opened, edited,
+  synchronized or reopened, on each review of one that is submitted, edited or
+  dismissed, and on a merge group. A merge group's run reads the pull request its
   queue branch names (`gh-readonly-queue/develop/pr-<n>-<base sha>`), with its
   reviews as they stand when the merge is asked for.
+- The run takes `dev/counting-review-check` from the base: it checks out the
+  pull request's base commit, so a pull request cannot change the check that
+  judges it. The release run takes the check from `develop` for the same reason.
 - It passes on a review that is `COMMENTED` or `APPROVED` (not dismissed or
   pending), on the pull request's head commit, submitted after that head's last
   commit, whose first line is a session line naming a session other than the
