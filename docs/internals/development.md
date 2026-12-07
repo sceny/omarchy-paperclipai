@@ -76,7 +76,7 @@ if systemctl --user is-active --quiet "$unit"; then echo "$unit is running"; els
     --working-directory="$PWD" --setenv=HOME="$home" \
     -p StandardOutput=append:"$ev/regression.stdout" \
     -p StandardError=append:"$ev/regression.stdout" \
-    -p ExecStopPost="/bin/sh -c 'echo result=\$\$SERVICE_RESULT code=\$\$EXIT_CODE status=\$\$EXIT_STATUS > $ev/exit.txt'" \
+    -p ExecStopPost="/bin/sh -c '{ env | sed -n s/^SERVICE_RESULT=/result=/p; env | sed -n s/^EXIT_CODE=/code=/p; env | sed -n s/^EXIT_STATUS=/status=/p; } | xargs > $ev/exit.txt'" \
     "$PWD/dev/regression" "$sha" --repo sceny/omarchy-paperclipai --out "$ev"
 fi
 ```
@@ -91,4 +91,9 @@ fi
   in the rig*). Any other `result` (`signal`, `timeout`, ...) is a run that
   did not finish. **No `exit.txt` once the unit is gone (a reboot, a power
   loss) is a failed run, never a pass.**
+- The `ExecStopPost` line holds no `$` and no `%`: systemd reads both in a
+  command line itself, and the line written with `$$` wrote `result=success`
+  under systemd 262.1 and the shell's PID under 262.2. `env | sed` reads the values without either character
+  (`test/test_regression_recipe.py`). An `exit.txt` with no `result=` is a
+  failed run.
 - After it ends, `dev/sandbox verify-clean`, as after every session.
