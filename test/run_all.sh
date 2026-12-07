@@ -39,6 +39,7 @@ run python3 test/test_public_text.py
 run python3 test/test_counting_review.py
 run python3 test/test_release_hold.py
 run python3 test/test_workflows.py
+run python3 test/test_regression_recipe.py
 run bash dev/regression.sh --self-check
 # The mark under plain Qt, offscreen: its geometry, and that its motion stops.
 # The test workflow sets SMOKE_MARK=required, so a runner without qml6 fails
