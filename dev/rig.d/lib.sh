@@ -75,7 +75,7 @@ rig_define_paths() {
   RIG_STUB_BIN="$RIG_SESSION/stub-bin"
   RIG_PKG_REPO="$RIG_SESSION/package.git"
   RIG_STATE_FILE="$RIG_SESSION/rig.state"
-  RIG_HYPR_CONF="$RIG_SESSION/hyprland.conf"
+  RIG_HYPR_CONF="$RIG_SESSION/hyprland.lua"
   RIG_PLUGINS_DIR="$RIG_HOME/.config/omarchy/plugins"
   RIG_PAPERCLIP_DATA="$RIG_HOME/.paperclip"
 
@@ -164,6 +164,18 @@ exit 0
 STUB
     chmod +x "$RIG_STUB_BIN/$name"
   done
+
+  # The sandbox has no systemd, so the plugin's background-service path (the
+  # panel's Start, Stop and "Keep Paperclip running") would have nothing to
+  # drive. The rig's own user manager stands in for it: units from the rig's
+  # HOME, state in the rig's runtime dir, every process it starts tagged as the
+  # rig's. rig.d/systemctl-user.py says what it models and what it does not.
+  cat >"$RIG_STUB_BIN/systemctl" <<STUB
+#!/bin/bash
+export RIG_SYSTEMD_STATE="\$XDG_RUNTIME_DIR/rig-systemd" RIG_SYSTEMD_LOGS="$RIG_LOGS/units"
+exec python3 "$RIG_DIR/rig.d/systemctl-user.py" "\$@"
+STUB
+  chmod +x "$RIG_STUB_BIN/systemctl"
 }
 
 rig_export_env() {
@@ -234,6 +246,14 @@ rig_export_env() {
     export HYPRLAND_INSTANCE_SIGNATURE="$signature"
   else
     unset HYPRLAND_INSTANCE_SIGNATURE
+  fi
+
+  # The CLI's service unit runs ~/.local/bin/paperclipai, a managed install's
+  # command; a rig has no managed install, and one half laid down fails the
+  # CLI's doctor. The unit runs the CLI the rig runs its own instance with.
+  local cli
+  if ((RIG_NEEDS_PAPERCLIP)) && cli=$(rig_pc_cli); then
+    export PAPERCLIP_SHIM_PATH="$cli"
   fi
 
   # The plugin reads these. Point them at the throwaway instance.
@@ -400,9 +420,36 @@ rig_guard_nested_shell() {
   rig_die "guard: the only reachable Omarchy shell is not the rig's (pid $RIG_SHELL_PID)"
 }
 
+rig_host_systemctl() {
+  # The systemctl the rig's PATH would find without the rig's stand-in, or
+  # nothing when there is none.
+  local dir
+  local -a dirs
+  IFS=: read -ra dirs <<<"$PATH"
+  for dir in "${dirs[@]}"; do
+    [[ $dir == "$RIG_STUB_BIN" || -z $dir ]] && continue
+    [[ -x $dir/systemctl ]] && {
+      printf '%s\n' "$dir/systemctl"
+      return 0
+    }
+  done
+  return 1
+}
+
+rig_host_systemd_reachable() {
+  local real
+  real=$(rig_host_systemctl) || return 1
+  "$real" --user show paperclipai.service --property=LoadState >/dev/null 2>&1
+}
+
 rig_guard_no_host_systemd() {
-  # Prove the plugin cannot reach the owner's user units from in here.
-  if systemctl --user show paperclipai.service --property=LoadState >/dev/null 2>&1; then
+  # Prove the plugin cannot reach the owner's user units from in here: the
+  # systemctl it runs is the rig's stand-in, and the real one reaches nothing.
+  local resolved
+  resolved=$(hash -r && type -P systemctl)
+  [[ $resolved == "$RIG_STUB_BIN/systemctl" ]] ||
+    rig_die "guard: systemctl resolves to '$resolved', not the rig's user manager"
+  if rig_host_systemd_reachable; then
     rig_die "guard: systemctl --user still reaches the owner's session bus"
   fi
   return 0

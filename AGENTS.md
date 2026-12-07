@@ -187,6 +187,14 @@ in order; the detail, the checklist and the record templates are in
   comments on a marketplace issue, and any open upstream report, are answered
   or routed to their owner on the day they arrive (the plugin manager's daily
   check).
+- **The hold on `develop`** (`docs/internals/releasing.md`, *The release hold*):
+  the release manager runs `dev/release-hold set` once the release-prepare pull
+  request is approved and green, lands it with `dev/release-hold fix <pr>`, and
+  runs `dev/release-hold lift` after step 3 or when the release is called off.
+  While it is set, the merge queue and pushes refuse every update to `develop`,
+  except the one pull request named by `fix <pr>`, which lands while the lock is
+  down for that merge. Every fix to the candidate during steps 1a to 1c goes
+  through `fix <pr>`.
 
 0. **Check the freeze.** Each open `marketplace-review` issue here points to a
    marketplace issue, and that issue says whether its review is still open:
@@ -382,6 +390,7 @@ in order; the detail, the checklist and the record templates are in
 | `dev/sync-skills` | refresh `skills/` from an upstream checkout |
 | `dev/release-prepare` | make the release branch: version and CHANGELOG section |
 | `dev/develop-sync` | the `release` workflow's commit that brings `develop` level with `main` |
+| `dev/release-hold` | the hold on `develop`: the lock's set, fix, lift and status |
 | `dev/release-notes` | the `release` workflow's reading of the version and its CHANGELOG section |
 | `dev/marketplace-check.mjs` | the marketplace's own checks on one commit |
 | `CHANGELOG.md` | what's new, each version's notes |

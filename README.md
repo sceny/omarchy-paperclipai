@@ -107,27 +107,34 @@ outside the panel (`systemctl --user`, a terminal) shows within a poll.
 | Running (background service) | `stop`, key `v` | `omarchy-paperclip-service stop` |
 | Running (started in a terminal) | nothing: close that terminal | |
 | Stopped | `start`, key `v`, or the *Start Paperclip* card | `omarchy-paperclip-service start` |
+| Running, though you stopped it | `stop`, key `v`, or the *Keep it running* card | `omarchy-paperclip-service stop` or `start` |
 | Starting, Stopping | nothing while it moves | |
 
 - **Stop asks once when agents are at work.** The first press names how many
   and turns the button into *press again*; the second, within six seconds,
   stops it. An idle instance stops at the first press.
-- **A stop stays stopped until Paperclip runs again or the shell restarts.**
-  *Keep Paperclip running* (`autoStart`) does not start it again meanwhile, on
-  every screen: the bar builds one copy of the plugin per screen, and all
-  copies share one marker, `stopped-by-user` in
-  `$XDG_STATE_HOME/omarchy/paperclipai`. `omarchy-paperclip-service stop`
-  writes it; `start`, `restart` and `install` remove it, and so does the
-  plugin when it sees Paperclip answering again, however it was started
-  (`systemctl --user start paperclipai` in a terminal, say). It belongs to the
-  shell session that wrote it, so a restart of the shell ends it.
+- **A stop is yours, and it lasts.** A stop you chose is a state, not a
+  problem: the mark is dimmed and still, with no badge, no toast and no
+  polling. It survives plugin reloads, shell restarts (the one `omarchy update`
+  does), logout and reboot; only a Start ends it. *Keep Paperclip running*
+  (`autoStart`) never starts it meanwhile, on any screen: the bar builds one
+  copy of the plugin per screen, and all copies share one marker,
+  `stopped-by-user` in `$XDG_STATE_HOME/omarchy/paperclipai`.
+  `omarchy-paperclip-service stop` writes it and disables
+  `paperclipai.service`, so login does not start it either; `start`,
+  `restart` and `install` remove it and enable the unit again.
+- **While stopped, the plugin only looks every five minutes**, for a server
+  that runs when it should not. Started anyway (from a terminal, by another
+  program), the mark turns urgent and the panel offers *Keep it running*
+  (ends the stop) next to Stop. A Paperclip that should run and does not (a
+  crash, a failed start) is the other fault, and `autoStart` starts it.
 - **A stop from a terminal counts too.** `systemctl --user stop paperclipai`
   and `paperclipai service stop` are recognised when the plugin sees the
   instance answering and then the unit cleanly inactive; it writes the same
-  marker. A unit that is *failed* is a crash, and `autoStart` starts it. The
-  plugin cannot see a stop made while the shell was not running, or a stop
-  between two polls of an instance it never saw answering: turn *Keep
-  Paperclip running* Off to keep it stopped in those cases.
+  marker and disables the unit. A unit that is *failed* is a crash, and
+  `autoStart` starts it. The plugin cannot see a stop made while the shell was
+  not running, or a stop between two polls of an instance it never saw
+  answering: stop it from the panel, or turn *Keep Paperclip running* Off.
 - **Only one start runs at a time.** `autoStart` goes through
   `omarchy-paperclip-service autostart`, which takes a lock in the state
   directory and allows one attempt per ten minutes for the whole shell, not per
@@ -216,8 +223,9 @@ dev/rig upgrade                # the checkout as the package's next commit, then
 dev/rig screenshot shot.png    # capture the nested shell
 dev/rig seed                   # inbox rows of each kind, and two live worker runs
 dev/rig restart-shell          # restart only the nested shell; needed after a .js change
+dev/rig service-mode           # stop the rig's own instance, for the plugin to install it as a service
 dev/rig exec -- omarchy plugin list    # run any command inside the sandbox
-dev/rig logs shell             # shell | compositor | instance | keeper | stubs
+dev/rig logs shell             # shell | compositor | instance | keeper | stubs | units
 dev/rig status                 # what is running, and where
 dev/rig down                   # tear it down and prove nothing is left
 
@@ -245,6 +253,18 @@ commands through `dev/rig exec`, for example
 `dev/rig exec -- omarchy-shell paperclip status`. A bare `omarchy-shell` in your
 own terminal does not have the rig's environment and prints `OMARCHY_PATH is not
 set`.
+
+The sandbox has no systemd, so `systemctl` in the rig is the rig's own user
+manager (`dev/rig.d/systemctl-user.py`): units from the rig's HOME, state in its
+runtime dir, every process it starts ended with the rig. It runs the unit the
+Paperclip CLI writes, with its environment and working directory; it does not
+restart a unit that dies (`Restart=`), wait for `Type=notify` readiness, or keep
+a journal (`dev/rig logs units` has the output). For the background-service
+rows (Start, Stop, *Keep Paperclip running*), run `up`, `install`, then
+`service-mode`, which stops the rig's own foreground instance, then
+`dev/rig exec -- bin/omarchy-paperclip-service install`: the instance is then
+`paperclipai.service`, as on a desktop with the service installed. `check`
+expects the rig's own instance, so it runs on a rig of its own.
 
 ### Hidden by default
 

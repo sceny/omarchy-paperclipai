@@ -22,8 +22,8 @@ const BELL = ""
 // Every state the probe can put in a report. derive_state() in
 // bin/omarchy-paperclip-status is the other half of this list.
 const STATES = [
-  "unknown", "not-installed", "stopped", "needs-auth", "untrusted-listener",
-  "probe-failed", "needs-you", "working", "idle"
+  "unknown", "not-installed", "off", "stopped", "running-unwanted", "needs-auth",
+  "untrusted-listener", "probe-failed", "needs-you", "working", "idle"
 ]
 
 function group(name, body) {
@@ -1132,6 +1132,70 @@ group("no action is offered at an address that is not Paperclip's", () => {
   }
 })
 
+// A stop the owner chose is a state: no badge, no alarm, no toast, a slow
+// look instead of polling. Running through it is a fault.
+group("the owner's stop is quiet; running through it is a fault", () => {
+  const off = Model.parseReport(JSON.stringify({ state: "off", reachable: false, stoppedByUser: true,
+    service: { installed: true, active: false, activeState: "inactive" } }))
+  assert.equal(Model.isTrouble("off"), false)
+  assert.equal(Model.stateTone("off"), "quiet")
+  assert.equal(Model.stateLabel("off"), "Stopped")
+  assert.equal(Model.badgeText(off), "")
+  assert.equal(Model.badgeTone(off), "quiet")
+  assert.equal(Model.primaryAction(off, "").id, "start", "Start is still one press away")
+  assert.equal(Model.serviceControl(off, "").action, "start")
+
+  const unwanted = Model.parseReport(JSON.stringify({ state: "running-unwanted", reachable: true,
+    stoppedByUser: true, service: { installed: true, active: true, activeState: "active" } }))
+  assert.equal(Model.isTrouble("running-unwanted"), true)
+  assert.equal(Model.stateTone("running-unwanted"), "alarm")
+  assert.equal(Model.badgeText(unwanted), "!")
+  assert.equal(Model.primaryAction(unwanted, "").id, "keep")
+  assert.equal(Model.primaryAction(unwanted, "stop"), null)
+  assert.equal(Model.serviceControl(unwanted, "").action, "stop", "and Stop puts it back")
+
+  // Going off says nothing, at every level; running through it says so once.
+  const up = Model.parseReport(JSON.stringify({ state: "idle", reachable: true }))
+  for (const level of [Model.NOTIFY_NEEDED, Model.NOTIFY_ALL]) {
+    assert.deepEqual(Model.diffNotifications(up, off, level, {}, 0).notifications, [], level)
+    const keys = Model.diffNotifications(off, unwanted, level, {}, 0).notifications.map((n) => n.key)
+    assert.deepEqual(keys, ["instance:running-unwanted"], level)
+    assert.deepEqual(Model.diffNotifications(unwanted, unwanted, level, {}, 0).notifications, [], level)
+  }
+  assert.deepEqual(Model.diffNotifications(off, unwanted, Model.NOTIFY_OFF, {}, 0).notifications, [])
+  // A fault that is not a stop still toasts as before.
+  const down = Model.parseReport(JSON.stringify({ state: "stopped", reachable: false }))
+  assert.equal(Model.diffNotifications(up, down, Model.NOTIFY_ALL, {}, 0).notifications[0].key, "instance:stopped")
+})
+
+group("how often the bar looks, and when it asks about Do Not Disturb", () => {
+  assert.equal(Model.refreshIntervalMs(60, false, "idle"), 60000)
+  assert.equal(Model.refreshIntervalMs(60, false, "stopped"), 60000, "a fault is watched as before")
+  assert.equal(Model.refreshIntervalMs(60, false, "off"), Model.OFF_CHECK_SEC * 1000)
+  assert.equal(Model.refreshIntervalMs(600, false, "off"), 600000, "never faster than the setting")
+  assert.ok(Model.OFF_CHECK_SEC >= 180, "a few minutes, not a poll")
+  assert.equal(Model.refreshIntervalMs(60, true, "off"), Model.REFRESH_PANEL_SEC * 1000, "the open panel is live")
+  assert.equal(Model.refreshIntervalMs(60, false), 60000)
+
+  assert.equal(Model.dndWanted({ reachable: true }, false), true)
+  assert.equal(Model.dndWanted({ state: "off", reachable: false }, false), false)
+  assert.equal(Model.dndWanted({ state: "stopped", reachable: false }, false), false)
+  assert.equal(Model.dndWanted(null, false), false)
+  assert.equal(Model.dndWanted({ state: "off", reachable: false }, true), true)
+})
+
+group("a snooze wakes the plugin once, at its end", () => {
+  const now = 1_000_000
+  assert.equal(Model.snoozeWakeMs(Model.emptySnooze(), now), 0, "no snooze, no clock")
+  assert.equal(Model.snoozeWakeMs(null, now), 0)
+  assert.equal(Model.snoozeWakeMs({ step: "1h", until: now + 60000, focusUntil: 0 }, now), 60250)
+  assert.equal(Model.snoozeWakeMs({ step: "", until: 0, focusUntil: now + 5000 }, now), 5250)
+  assert.equal(Model.snoozeWakeMs({ step: "1h", until: now + 9000, focusUntil: now + 4000 }, now), 4250, "the nearer one")
+  assert.equal(Model.snoozeWakeMs({ step: "1h", until: now - 1, focusUntil: 0 }, now), 0, "past is no wait")
+  assert.equal(Model.snoozeWakeMs({ step: "morning", until: now + 30 * 3600 * 1000, focusUntil: 0 }, now),
+               6 * 3600 * 1000, "a long wait wakes early and re-arms")
+})
+
 // "Keep Paperclip running": a stop seen from outside the panel is not undone.
 group("auto-start step", () => {
   const down = (unit, extra) => Object.assign({ state: "stopped", reachable: false,
@@ -1148,19 +1212,24 @@ group("auto-start step", () => {
   assert.equal(Model.autoStartStep(true, down("failed"), true, false).action, "start")
   // The setting Off starts nothing.
   assert.equal(Model.autoStartStep(false, down("inactive"), false, false).action, "")
-  // Answering again, however it was started (a terminal's systemctl start):
-  // any recorded stop is over, once; answering after that is nothing to do.
-  assert.deepEqual(Model.autoStartStep(false, up, true, false), { action: "mark-running", wasUp: true })
-  assert.deepEqual(Model.autoStartStep(false, up, false, false), { action: "mark-running", wasUp: true })
+  // Answering is nothing to do: a start from outside never ends the owner's
+  // stop (the probe reports that as running-unwanted instead).
+  assert.deepEqual(Model.autoStartStep(false, up, true, false), { action: "", wasUp: true })
   assert.deepEqual(Model.autoStartStep(true, up, true, false), { action: "", wasUp: true })
-  // The panel's own start or stop in flight is not read as a start from outside.
   assert.deepEqual(Model.autoStartStep(false, up, true, true), { action: "", wasUp: true })
-  // The whole story: stopped by hand, started from a terminal, then a crash is started again.
+  // The owner's stop is never started, at the first look or after one.
+  const off = down("inactive", { state: "off", stoppedByUser: true })
+  assert.deepEqual(Model.autoStartStep(false, off, true, false), { action: "", wasUp: false })
+  assert.deepEqual(Model.autoStartStep(true, off, true, false), { action: "", wasUp: true })
+  assert.equal(Model.autoStartStep(false, down("failed", { state: "off", stoppedByUser: true }), true, false).action, "")
+  assert.equal(Model.autoStartStep(false, { state: "running-unwanted", reachable: true,
+    service: { installed: true, active: true, activeState: "active" } }, true, false).action, "")
+  // The whole story: stopped by hand, then a crash after a start is started again.
   let story = Model.autoStartStep(false, up, true, false)
   story = Model.autoStartStep(story.wasUp, down("inactive"), true, false)
   assert.equal(story.action, "mark-stopped")
   story = Model.autoStartStep(story.wasUp, up, true, false)
-  assert.equal(story.action, "mark-running")
+  assert.equal(story.action, "")
   story = Model.autoStartStep(story.wasUp, down("failed"), true, false)
   assert.equal(story.action, "start")
   // In transition the unit gets neither, and the memory of "was up" survives to the next look.

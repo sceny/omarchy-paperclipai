@@ -224,6 +224,9 @@ rig_check_screenshot() {
   fi
 }
 
+rig_host_systemd_unreachable() { ! rig_host_systemd_reachable; }
+rig_systemctl_is_the_rigs() { [[ $(hash -r && type -P systemctl) == "$RIG_STUB_BIN/systemctl" ]]; }
+
 rig_check_host_untouched() {
   # The hard rules, as a check rather than a promise. Each of these would be a
   # defect in the rig, not in the plugin.
@@ -233,7 +236,9 @@ rig_check_host_untouched() {
   rig_assert host-shell-alive "the owner's Omarchy shell is no longer running" \
     bash -c "grep -qv '^$RIG_SHELL_PID\$' < <(pgrep -u \"\$(id -u)\" -f 'quickshell.*-p ')"
   rig_assert host-systemd-unreachable "the sandbox can still reach the owner's user units" \
-    bash -c "! systemctl --user show paperclipai.service --property=LoadState >/dev/null 2>&1"
+    rig_host_systemd_unreachable
+  rig_assert rig-user-manager "systemctl is not the rig's own user manager" \
+    rig_systemctl_is_the_rigs
   rig_assert host-paperclip-untouched "the rig's data directory is not inside the sandbox" \
     bash -c "[[ '$RIG_PAPERCLIP_DATA' == '$RIG_HOME'/* ]]"
 }

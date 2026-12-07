@@ -71,7 +71,7 @@ log() {
   printf '%s\n' "$line"
   case $2 in
     skipped) [[ $1 == - ]] || spell_seen "$1" "$3" ;;
-    up-to-date | updated | failed | rolled-back) rm -f "$SPELL_DIR/$1" ;;
+    up-to-date | ahead | updated | failed | rolled-back) rm -f "$SPELL_DIR/$1" ;;
   esac
 }
 
@@ -130,6 +130,14 @@ follow_one() {
   new=$(git -C "$dir" rev-parse FETCH_HEAD)
   if [[ $old == "$new" ]]; then
     log "$id" up-to-date "" "$old" "$old"
+    return 0
+  fi
+  # A checkout ahead of its branch (an install of a branch under review) has
+  # nothing to take, and `merge --ff-only` succeeds there without moving HEAD.
+  # Counting that as updated restarted the shell on every pass (SCE-2983).
+  # Past this test a successful fast-forward always moves HEAD.
+  if git -C "$dir" merge-base --is-ancestor "$new" "$old"; then
+    log "$id" ahead "ahead of origin/$follow; nothing to take" "$old" "$new"
     return 0
   fi
   if ! git -C "$dir" merge --ff-only --quiet FETCH_HEAD >/dev/null 2>&1; then

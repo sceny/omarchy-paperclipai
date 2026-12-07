@@ -25,12 +25,23 @@ Item {
   // Stroke weight, in the 256-unit authoring box.
   property real thickness: 22
 
-  // Motion. `working` sends a light along the wire; `attention` breathes.
-  // `motion: false` freezes both and is what the plugin's animation setting
-  // switches off.
+  // Motion marks a change, never a state: every animated frame keeps the CPU
+  // and GPU out of their deep idle states, so a mark that loops for as long
+  // as a state lasts costs battery for hours. When `attention` comes on the
+  // wire breathes `breaths` times; when `working` comes on a light runs along
+  // it `laps` times. Then the mark holds still, and the state stays readable
+  // from its color and the bar's bubble. `motion: false` freezes both and is
+  // what the plugin's animation setting switches off.
   property bool motion: true
   property bool working: false
   property bool attention: false
+  property int breaths: 3
+  property int laps: 1
+  // True while the light runs; nothing outside this file binds to it.
+  property bool tracing: false
+  // Whether any motion runs now. It changes when an animation starts or
+  // stops, never per frame; test/smoke_mark.qml reads it.
+  readonly property bool animating: tracing || breathe.running
   // How far the wire dims while the travelling light is on it.
   property real traceDim: 0.4
 
@@ -74,15 +85,13 @@ Item {
   implicitWidth: 24
   implicitHeight: 24
 
-  // The breathing applies to the finished mark, so the path is not rebuilt
-  // on every frame of the pulse.
   Item {
     id: pulseBox
     anchors.fill: parent
-    scale: 1.0
 
     // The wire. It dims while the light travels it, so "working" reads as
-    // movement along one icon rather than as a second icon.
+    // movement along one icon rather than as a second icon. The breathing is
+    // its opacity, so the path is not rebuilt on any frame of it.
     Shape {
       id: wire
       anchors.fill: parent
@@ -90,7 +99,7 @@ Item {
       preferredRendererType: Shape.CurveRenderer
 
       ShapePath {
-        strokeColor: root.working && root.motion
+        strokeColor: root.tracing
           ? Qt.rgba(root.color.r, root.color.g, root.color.b, root.color.a * root.traceDim)
           : root.color
         strokeWidth: root.strokePx
@@ -114,13 +123,7 @@ Item {
       id: trace
       anchors.fill: parent
       antialiasing: true
-      visible: root.working && root.motion
-      opacity: visible ? 1 : 0
-
-      Behavior on opacity {
-        enabled: root.motion
-        NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
-      }
+      visible: root.tracing
 
       ShapePath {
         id: tracePath
@@ -139,43 +142,63 @@ Item {
       NumberAnimation {
         target: tracePath
         property: "dashOffset"
-        running: trace.visible
+        running: root.tracing
         from: 0
         to: root.dashUnits
         duration: 2200
-        loops: Animation.Infinite
+        loops: Math.max(1, root.laps)
+        onFinished: root.tracing = false
       }
     }
   }
 
-  // Needs-you breathing. Slow and shallow on purpose: the bar should catch
-  // the eye once, not flicker in the corner of it all day.
-  readonly property bool breathing: attention && motion
-  onBreathingChanged: if (!breathing) settlePulse.restart()
-
-  NumberAnimation {
-    id: settlePulse
-    target: pulseBox
-    property: "scale"
-    to: 1.0
-    duration: 260
-    easing.type: Easing.OutCubic
+  // Play the motion of the state the mark is in now: on a change into it,
+  // and when motion is switched back on.
+  function replay() {
+    if (!root.motion) return
+    if (root.attention) breathe.restart()
+    else if (root.working) root.tracing = true
   }
 
+  function settle() {
+    breathe.stop()
+    wire.opacity = 1
+    root.tracing = false
+  }
+
+  onAttentionChanged: {
+    if (root.attention) {
+      root.tracing = false
+      root.replay()
+    } else {
+      breathe.stop()
+      wire.opacity = 1
+    }
+  }
+  onWorkingChanged: {
+    if (root.working && !root.attention) root.replay()
+    else if (!root.working) root.tracing = false
+  }
+  onMotionChanged: root.motion ? root.replay() : root.settle()
+  Component.onCompleted: root.replay()
+
+  // Needs-you breathing. Slow and shallow on purpose, and a few breaths
+  // only: the bar should catch the eye once, not flicker in the corner of it
+  // all day.
   SequentialAnimation {
-    running: root.breathing
-    loops: Animation.Infinite
+    id: breathe
+    loops: Math.max(1, root.breaths)
 
     NumberAnimation {
-      target: pulseBox
-      property: "scale"
-      to: 1.07
+      target: wire
+      property: "opacity"
+      to: 0.45
       duration: 950
       easing.type: Easing.InOutQuad
     }
     NumberAnimation {
-      target: pulseBox
-      property: "scale"
+      target: wire
+      property: "opacity"
       to: 1.0
       duration: 950
       easing.type: Easing.InOutQuad
