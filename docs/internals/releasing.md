@@ -34,13 +34,13 @@ this template. `X.Y.Z` is the version.
 | # | Task | Role | After | Done when |
 |---|---|---|---|---|
 | R0 | the release (holds the status page) | the plugin manager | R1 to R8 | the release is published |
-| R1 | prepare: `dev/release-prepare X.Y.Z` (version, CHANGELOG section, branch); for urgent, the fix itself is on this pull request | Panel Engineer | | the head has the version and its CHANGELOG section (`dev/release-notes` prints it); `test` is green on the first push |
+| R1 | prepare: `dev/release-prepare X.Y.Z` (version, CHANGELOG section, branch); for urgent, the fix itself is on this pull request, and the same change on a pull request into `develop` (*The release head*) | Panel Engineer | | the head has the version and its CHANGELOG section (`dev/release-notes` prints it); `test` is green on the first push |
 | R2 | review with security check (the regular pull-request review) | Panel QA | R1 | PASS on the candidate SHA; for minor and patch, merged into `develop` |
 | R3 | regression in the rig, cold install, upgrade from the live tag | Plugin DevOps runs, Panel QA gives the verdict | R2 | the regression record is PASS on the candidate SHA, with the *needs the owner's setup* list, which holds every open `needs-owner-setup` issue |
 | R4 | release security review: the whole plugin, plus `last-tag..candidate` | the Plugin Security Reviewer | R2 | PASS on the candidate SHA; a FAIL rejects the candidate |
 | R5 | the owner's machine on the candidate | Plugin DevOps | R3, R4 | the owner's folder is at the SHA and the shell is restarted after (*The owner's request*); the back date is on R0's status page |
 | R6 | the owner's go: the status page and nothing else | the chief of staff carries it to the owner | R5 | the owner said go or no for that SHA |
-| R7 | merge, tag, publish, back to `develop` (*Releasing* steps 2 and 3) | Plugin DevOps | R6 | tag `vX.Y.Z` on a merge commit, never a squash; the release is published; `develop` is level with `main` |
+| R7 | merge, tag, publish, back to `develop` (*Releasing* steps 2 and 3); for urgent, after the `merge-tree` gate (*The release head*) | Plugin DevOps | R6 | tag `vX.Y.Z` on a merge commit, never a squash; the release is published; `develop` is level with `main`, or the squashed fallback is recorded on R0 (*The release head*) |
 | R8 | the owner's machine back on `develop` (*The owner's request*) | Plugin DevOps | R5 | the folder is on `develop`, `follow-develop`'s next line for it reads `updated` or `up-to-date`, and `dev/loaded-code` exits 0, by the back date at the latest |
 
 - **The candidate is the head of R1's pull request when R2 passes.** R3 and R4
@@ -166,14 +166,36 @@ git rev-parse origin/develop^{tree}
   `develop`'s: a fix to the release run works from the release that carries it.
   0.3.0 was cut before the merge above existed, so its run only warned and
   `develop` was brought level by hand.
-- A back-merge made by hand (a conflict the run cannot merge) is on a branch
-  named `merge-main-X.Y.Z-into-develop`, never a task's branch: GitHub's merge
-  message names the head branch, and `develop`'s `public-text` check reads that
-  message. With a merge queue on `develop`, the queue squashes that pull request
-  and `fix --merge` is refused (below), so no route through the hold keeps `main`
-  a parent of `develop`: the release manager decides how it lands. Without a merge
-  queue, `fix <pr> <sha> --merge` passes it, as a merge commit, and `main` stays a
-  parent of `develop`.
+- **The back-merge is clean by design.** The run pushes it with the deploy key,
+  outside the queue, so `main` stays a parent of `develop` whenever
+  `dev/develop-sync` merges cleanly. Each kind makes sure it does:
+  - **A minor or patch release cannot conflict.** The release head's tree is
+    `develop`'s, and the hold keeps `develop` still until step 3 is done, so
+    the merge of `main` into `develop` takes `develop`'s tree as it is.
+  - **An urgent `fix-X.Y.Z` lands the same change on `develop` first.** Before
+    its pull request into `main` merges, the same hunks (the version and the
+    CHANGELOG section included) land on `develop` through a normal pull
+    request; the queue squashes it, and that is fine. The gate before the merge
+    into `main`: `git merge-tree --write-tree origin/develop <fix head>` exits
+    0. Then the run's merge is clean too. When it does not, the conflicting
+    hunks are brought to match on `develop` and the gate runs again; the
+    fallback below is for what no change on `develop` can settle. The same hunks alone do not always
+    pass it: a change on `develop` next to a fixed line still conflicts, so the
+    gate is the command, not the diff.
+  - **The fallback, when it still conflicts:** the run fails, and the back-merge
+    is made by hand on a branch named `merge-main-X.Y.Z-into-develop`, never a
+    task's branch (GitHub's merge message names the head branch, and
+    `develop`'s `public-text` check reads that message). It goes through the
+    queue, which squashes it, so `main` is not an ancestor of `develop` until
+    the next release. Record that on the release status page and on the release
+    task, not in the release notes. The next release head heals it: its tree is
+    `develop`'s, so its sync is clean and `main` is an ancestor again.
+  - **Rejected:** pushing a merge commit past the queue or the lock by hand. It
+    would need the owner's go, for a property the next release restores by
+    itself.
+
+  Tested in `test/test_develop_sync.py`: an urgent fix landed on `develop`
+  first, and a release head after a squashed back-merge.
 - Tested in `test/test_release_head.py`, which builds the case in a throwaway
   repository: the commit that fails on `develop` passes on the release head.
 
@@ -203,7 +225,12 @@ dev/release-hold status      # the lock's enforcement and the merge queue
   `develop` is level with `main`), or when the release is called off: the owner
   says no, or the candidate is dropped.
 - An urgent `fix-X.Y.Z` release does not touch the hold: its candidate is on
-  `main`.
+  `main`. Its pull request into `develop` (the same change first, *The release
+  head*) goes through the queue like any other; while another release holds
+  `develop`, it lands with `fix <pr> <sha>`.
+- The hold never carries a back-merge as a merge commit: the queue squashes it,
+  and `fix --merge` is refused with a merge queue. A conflicting back-merge
+  takes the fallback in *The release head*, never a push past the lock.
 - `fix <pr> <sha>` refuses any head but `<sha>` before it lifts the lock, then
   lifts the lock and merges the pull request at `<sha>`, and enforces the lock
   again, even when the merge fails. With the merge queue it adds the pull request
