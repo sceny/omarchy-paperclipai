@@ -169,9 +169,11 @@ git rev-parse origin/develop^{tree}
 - A back-merge made by hand (a conflict the run cannot merge) is on a branch
   named `merge-main-X.Y.Z-into-develop`, never a task's branch: GitHub's merge
   message names the head branch, and `develop`'s `public-text` check reads that
-  message. While a hold is set, that pull request passes with
-  `dev/release-hold fix <pr> <sha> --merge` (below): a merge commit, so `main`
-  stays a parent of `develop`.
+  message. With a merge queue on `develop`, the queue squashes that pull request
+  and `fix --merge` is refused (below), so no route through the hold keeps `main`
+  a parent of `develop`: the release manager decides how it lands. Without a merge
+  queue, `fix <pr> <sha> --merge` passes it, as a merge commit, and `main` stays a
+  parent of `develop`.
 - Tested in `test/test_release_head.py`, which builds the case in a throwaway
   repository: the commit that fails on `develop` passes on the release head.
 
