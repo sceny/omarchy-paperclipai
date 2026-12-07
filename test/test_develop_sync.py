@@ -1,7 +1,8 @@
 """dev/develop-sync in a throwaway repository with its own origin, as the release run
 uses it: after a fast-forward release, after a release head (develop has commits main
 does not), when develop moved on after the candidate, when main is already in
-develop, and on a conflict. The release workflow pushes what it prints, after the
+develop, on a conflict, after an urgent fix that landed on develop first, and on the
+release head after a squashed back-merge. The release workflow pushes what it prints, after the
 commit's public-text status, and has no path that only warns."""
 
 import os
@@ -31,6 +32,7 @@ class DevelopSync(unittest.TestCase):
         git(root, "clone", "-q", self.origin, self.work)
         git(self.work, "switch", "-q", "-c", "main")
         self.commit("a.txt", "one\n", "Plugin 0.8.2")
+        self.commit("b.txt", "alpha\nbeta\ngamma\n", "Plugin 0.8.2, b")
         git(self.work, "push", "-q", "origin", "main", "main:develop")
         git(self.work, "switch", "-q", "-c", "develop", "origin/develop")
         self.commit("a.txt", "one\ntwo\n", "A change")
@@ -112,6 +114,49 @@ class DevelopSync(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertEqual(done.stdout, "")
         self.assertIn("does not merge into develop", done.stderr)
+
+    def merges_cleanly(self, sha):
+        return subprocess.run(["git", "merge-tree", "--write-tree", "origin/develop", sha],
+                              cwd=self.work, env=ENV, capture_output=True).returncode == 0
+
+    def test_urgent_fix_landed_on_develop_first(self):
+        """The gate before an urgent fix merges into main: the same change lands on develop
+        first (squashed by the queue), then merge-tree exits 0 and the sync keeps main a parent."""
+        git(self.work, "switch", "-q", "develop")
+        self.commit("b.txt", "alpha\nbeta, reworded\ngamma\n", "A change to the same line")
+        self.push("develop")
+        git(self.work, "switch", "-q", "main")
+        self.commit("b.txt", "alpha\nbeta, fixed\ngamma\n", "An urgent fix on main")
+        self.push("main")
+        sha = git(self.work, "rev-parse", "main")
+        self.assertFalse(self.merges_cleanly(sha))
+        git(self.work, "switch", "-q", "develop")
+        self.commit("b.txt", "alpha\nbeta, fixed\ngamma\n", "The urgent fix, on develop (squashed)")
+        self.push("develop")
+        self.assertTrue(self.merges_cleanly(sha))
+        develop = git(self.work, "rev-parse", "origin/develop")
+        out = self.assert_level(sha, self.sync(sha), git(self.work, "rev-parse", "origin/develop^{tree}"))
+        self.assertEqual(git(self.work, "rev-list", "--parents", "-n", "1", out).split()[1:], [develop, sha])
+
+    def test_release_head_heals_a_squashed_back_merge(self):
+        """The fallback: a conflicting urgent fix comes back to develop through the queue,
+        squashed, so main is not in develop. The next release head has develop's tree, so
+        its sync merges cleanly and main is an ancestor of develop again."""
+        git(self.work, "switch", "-q", "main")
+        self.commit("a.txt", "one\nurgent\n", "An urgent fix on main")
+        self.push("main")
+        fix = git(self.work, "rev-parse", "main")
+        self.assertNotEqual(self.sync(fix).returncode, 0)
+        git(self.work, "switch", "-q", "develop")
+        self.commit("a.txt", "one\nurgent\ntwo\n", "Merge main 0.8.3 into develop (squashed)")
+        self.commit("c.txt", "later\n", "A later change")
+        self.push("develop")
+        self.assertNotEqual(subprocess.run(["git", "merge-base", "--is-ancestor", fix, "origin/develop"],
+                                           cwd=self.work).returncode, 0)
+        sha = self.release_head()
+        self.assertTrue(self.merges_cleanly(sha))
+        out = self.assert_level(sha, self.sync(sha), git(self.work, "rev-parse", "origin/develop^{tree}"))
+        subprocess.run(["git", "merge-base", "--is-ancestor", fix, out], cwd=self.work, check=True)
 
     def test_refuses(self):
         self.assertNotEqual(self.sync("no-such-commit").returncode, 0)
