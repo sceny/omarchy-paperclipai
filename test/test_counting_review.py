@@ -109,9 +109,13 @@ class ChecksProcedure(unittest.TestCase):
     def test_red_pull_request_runs_are_rerun_before_the_queue(self):
         checks = " ".join(read("AGENTS.md").split())
         self.assertIn("for workflow in counting-review.yml public-text.yml; do", checks)
-        self.assertIn('gh run list -R sceny/omarchy-paperclipai --workflow "$workflow" --commit "$head" '
-                      "--event pull_request --status failure --json databaseId --jq '.[].databaseId' | "
-                      'while read -r run; do gh run rerun "$run" -R sceny/omarchy-paperclipai; done', checks)
+        self.assertIn('run="$(gh run list -R sceny/omarchy-paperclipai --workflow "$workflow" --commit "$head" '
+                      "--event pull_request --status failure --limit 1 --json databaseId "
+                      "--jq '.[0].databaseId // empty')\"", checks)
+        self.assertIn('[ -z "$run" ] && continue', checks)
+        self.assertIn('gh run rerun "$run" -R sceny/omarchy-paperclipai', checks)
+        self.assertIn('timeout 600 gh run watch "$run" -R sceny/omarchy-paperclipai', checks)
+        self.assertNotIn("while read -r run", checks)
         for workflow in ("counting-review.yml", "public-text.yml"):
             self.assertTrue(os.path.exists(os.path.join(ROOT, ".github", "workflows", workflow)))
 

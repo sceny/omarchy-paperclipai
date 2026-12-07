@@ -107,15 +107,19 @@ the review started as finished (seconds): the queue refuses a pull request
 while a required check is in progress. If that run failed, edit the review and
 wait for the next run. A review does not clear a `pull_request` run that failed
 before it was posted: that run stays red, and the queue counts it. Once the
-review's runs have finished, re-run each failed `counting-review` and
-`public-text` run of the `pull_request` event on the head, and wait for it to
-finish:
+review's runs have finished, re-run the newest failed `counting-review` and
+`public-text` run of the `pull_request` event on the head, one per workflow, and
+wait for it to finish. The runs of one workflow share a concurrency group in
+which a new run cancels the older one, so re-running more than the newest
+failed run cancels the rest:
 
 ```sh
 head="$(gh pr view <n> --json headRefOid --jq .headRefOid)"
 for workflow in counting-review.yml public-text.yml; do
-  gh run list -R sceny/omarchy-paperclipai --workflow "$workflow" --commit "$head" --event pull_request --status failure --json databaseId --jq '.[].databaseId' |
-    while read -r run; do gh run rerun "$run" -R sceny/omarchy-paperclipai; done
+  run="$(gh run list -R sceny/omarchy-paperclipai --workflow "$workflow" --commit "$head" --event pull_request --status failure --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+  [ -z "$run" ] && continue
+  gh run rerun "$run" -R sceny/omarchy-paperclipai
+  timeout 600 gh run watch "$run" -R sceny/omarchy-paperclipai >/dev/null
 done
 ```
 
