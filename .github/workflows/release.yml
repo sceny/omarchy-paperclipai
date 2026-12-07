@@ -75,12 +75,19 @@ jobs:
       # The develop sync below pushes a merge commit with the deploy key, which skips
       # the merge queue, so no pull request run checks it: the review that counts is
       # checked here, before anything is tagged, on the pull request that brought
-      # this commit to main.
+      # this commit to main. The check's copy is develop's: this commit is the candidate.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        if: steps.version.outputs.tagged == 'false'
+        with:
+          ref: develop
+          path: develop-tree
+          persist-credentials: false
+
       - name: A review counts on the pull request that brought this commit to main
         if: steps.version.outputs.tagged == 'false'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: dev/counting-review-check --commit "$GITHUB_SHA"
+        run: python3 develop-tree/dev/counting-review-check --commit "$GITHUB_SHA"
 
       - name: Tag and publish
         if: steps.version.outputs.tagged == 'false'

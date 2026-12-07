@@ -13,6 +13,7 @@ name: counting-review
 on:
   pull_request:
     branches: [develop]
+    types: [opened, edited, synchronize, reopened]
   pull_request_review:
     types: [submitted, edited, dismissed]
   merge_group:
@@ -31,8 +32,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # The base's copy of the check: a pull request cannot change the check that judges it.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           persist-credentials: false
       - name: A review that counts on the head
         env:
