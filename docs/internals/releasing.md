@@ -181,6 +181,46 @@ git rev-parse origin/develop^{tree}
 - Tested in `test/test_release_head.py`, which builds the case in a throwaway
   repository: the commit that fails on `develop` passes on the release head.
 
+## The release hold: `dev/release-hold`
+
+The hold is the repository ruleset `release hold lock: develop`. Enforced, it
+refuses every update to `develop`: the merge queue cannot merge a pull request,
+and no push lands. Its only bypass is the release workflow's deploy key, so the
+sync of `develop` to `main` still lands while held.
+
+```bash
+dev/release-hold install     # once per repository: the lock, disabled
+dev/release-hold set         # hold: the lock is enforced
+dev/release-hold fix 123     # let pull request 123 through while held
+dev/release-hold lift        # release: the lock is disabled
+dev/release-hold status      # the lock's enforcement and the merge queue
+```
+
+- The release manager runs `set` once the release-prepare pull request is
+  approved and green, then lands that pull request with `fix <pr>`. The candidate
+  is the head of `develop` after that merge, so no change can reach `develop`
+  between the candidate and the checks of *Releasing* steps 1a to 1c.
+- Every fix to the candidate during steps 1a to 1c lands with `fix <pr>`. Nothing
+  else merges into `develop` until the hold is lifted.
+- The release manager runs `lift` after step 3 (the release has landed and
+  `develop` is level with `main`), or when the release is called off: the owner
+  says no, or the candidate is dropped.
+- An urgent `fix-X.Y.Z` release does not touch the hold: its candidate is on
+  `main`.
+- `fix <pr>` lifts the lock, adds that pull request to the merge queue, waits for
+  it to merge, and enforces the lock again, even when the merge fails. It refuses
+  while another pull request is queued. If another enters the queue during the
+  window, the script enforces the lock again, removes that entry and `<pr>` from
+  the queue, and stops; run `fix <pr>` again. The lock is down for that window
+  only: a push to `develop` in that window lands. The fix is for the release
+  manager to run, not for a pull request's author.
+- `set`, `lift` and `fix` act on the lock at once. There is no status to post and
+  no workflow to dispatch, so the hold works on a repository whose `main` has
+  none of these scripts.
+- `dev/release-hold` reads the base from `RELEASE_HOLD_BASE` (default `develop`)
+  and the repository from `GITHUB_REPOSITORY`. Its tests are in
+  `test/test_release_hold.py`.
+
 ## Every pull request
 
 Run the checks with `test/run_all.sh`. A pull request that breaks one is not

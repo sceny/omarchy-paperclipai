@@ -8,6 +8,10 @@ import "../"
 //
 //   QT_QPA_PLATFORM=offscreen qml6 test/smoke_mark.qml && echo pass
 //
+// It also pins the battery rule: motion marks a change and then stops. A mark
+// that is working or needs attention animates when the state comes on, and
+// holds still once its breaths or laps are over.
+//
 // The exit code is the number of failed checks, because console.log is
 // swallowed on some Qt builds — the code is the only reliable channel.
 Item {
@@ -52,6 +56,7 @@ Item {
     height: 16
     thickness: 24
     working: true
+    laps: 1
   }
 
   // The panel hero.
@@ -61,6 +66,7 @@ Item {
     height: 30
     thickness: 20
     attention: true
+    breaths: 1
   }
 
   // The empty-state watermark, which draws with motion switched off.
@@ -76,6 +82,23 @@ Item {
     harness.check(barMark)
     harness.check(heroMark)
     harness.check(quietMark)
-    Qt.exit(harness.failures)
+    // The change into working and into attention is shown; a frozen mark
+    // shows nothing.
+    if (!barMark.animating) harness.failures += 1
+    if (!heroMark.animating) harness.failures += 1
+    if (quietMark.animating) harness.failures += 1
+    settled.start()
+  }
+
+  // One lap is 2.2 s and one breath 1.9 s: after both, nothing moves.
+  Timer {
+    id: settled
+    interval: 3000
+    onTriggered: {
+      if (barMark.animating || barMark.tracing) harness.failures += 1
+      if (heroMark.animating) harness.failures += 1
+      if (quietMark.animating) harness.failures += 1
+      Qt.exit(harness.failures)
+    }
   }
 }

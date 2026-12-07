@@ -46,13 +46,30 @@ verdict_read_only() {
   fi
 }
 
-self_check() {
-  local state_file="$work/self/omarchy/paperclipai/snooze.json" bad=0
-  mkdir -p "$(dirname "$state_file")"
+# wait_ipc PROBE LOG [SECONDS]: run PROBE once a second until it exits 0, for
+# at most SECONDS (default 60). A restarted shell answers its IPC some seconds
+# after `dev/rig restart-shell` returns. Each try's output and the outcome go
+# to LOG; the outcome is printed too, for the row.
+wait_ipc() {
+  local probe=$1 log=$2 limit=${3:-60} start=$SECONDS tries=0 outcome
+  while :; do
+    tries=$((tries + 1))
+    if "$probe" >>"$log" 2>&1; then
+      outcome="the shell answered after $((SECONDS - start)) s ($tries tries)"
+      echo "$outcome" | tee -a "$log"
+      return 0
+    fi
+    ((SECONDS - start >= limit)) && break
+    sleep 1
+  done
+  outcome="the shell did not answer in $limit s ($tries tries)"
+  echo "$outcome" | tee -a "$log"
+  return 1
+}
 
-  changed_get() { jq '.until += 1' "$fixture"; }
-  rewriting_get() { printf ' ' >>"$state_file"; cat "$fixture"; }
-  reading_get() { cat "$fixture"; }
+self_check() {
+  local state_file="$work/self/omarchy/paperclipai/snooze.json" bad=0 tries_file="$work/tries"
+  mkdir -p "$(dirname "$state_file")"
   expect() {
     if [[ $2 == "$1" ]]; then
       echo "ok     $3"
@@ -61,6 +78,24 @@ self_check() {
       bad=1
     fi
   }
+
+  slow_probe() {
+    echo x >>"$tries_file"
+    (($(wc -l <"$tries_file") >= 3))
+  }
+  silent_probe() { false; }
+  wait_verdict() {
+    local said
+    said=$(wait_ipc "$1" "$work/wait.log" "$2") && echo "pass: $said" || echo "fail: $said"
+  }
+  : >"$tries_file"
+  expect pass "$(wait_verdict slow_probe 10 | cut -d: -f1)" "a shell that answers on the third try passes the wait"
+  expect fail "$(wait_verdict silent_probe 2 | cut -d: -f1)" "a shell that never answers fails the wait at its bound"
+  expect 1 "$(grep -c 'did not answer in 2 s' "$work/wait.log")" "the wait's log records the bound it hit"
+
+  changed_get() { jq '.until += 1' "$fixture"; }
+  rewriting_get() { printf ' ' >>"$state_file"; cat "$fixture"; }
+  reading_get() { cat "$fixture"; }
 
   cp "$fixture" "$state_file"
   expect fail "$(verdict_read_back changed_get "$work/changed.out")" "a changed value fails read back"
@@ -89,6 +124,15 @@ RIG_SELECT=$(dev/rig ps --json | jq -r '.rigs[0].id') || exit 1
 export RIG_SELECT
 
 row() { printf '%s\t%s\t%s\t%s\t%s\n' "$@" >>"$TSV"; }
+
+# The toast tests run against a vendored copy of Omarchy's renderer; here,
+# where Omarchy is installed, the copy must be what it installs. No Omarchy is
+# a fail, not a skip.
+renderer=pass
+OMARCHY_REQUIRED=1 python3 test/test_vendored_renderer.py >"$OUT_DIR/vendored-renderer.log" 2>&1 || renderer=fail
+[[ $renderer == pass ]] || failed=1
+row "Toast renderer is Omarchy's" "3, text is data: the toast test reads the renderer users run" \
+  "OMARCHY_REQUIRED=1 python3 test/test_vendored_renderer.py" "$renderer" "vendored-renderer.log"
 
 state="$work/state"
 snooze="$state/omarchy/paperclipai/snooze.json"
@@ -188,18 +232,29 @@ if [[ -n ${SANDBOX_BASE:-} && -f $SANDBOX_BASE/manifest.json ]]; then
     "dev/rig install --tree with $base_name, restart the shell, the installed manifest is its version" \
     "$live_install" "live-install.log"
 
-  # The live tag's own panel writes the state, through its own IPC and writer.
+  # The live tag's own panel writes the state, through its own IPC and writer,
+  # once the restarted shell lists the live tag's IPC functions: a call sent
+  # before that gets "omarchy-shell is not responding", the rig's timing and
+  # not the plugin's fault.
   live_write=fail
+  live_log="$OUT_DIR/live-snooze.log"
+  live_ipc() { dev/rig exec -- timeout 15 dev/loaded-code "$installed"; }
+  waited=$(wait_ipc live_ipc "$live_log" 60)
   mode=$(dev/rig exec -- timeout 5 omarchy-shell paperclip snooze 2>"$OUT_DIR/live-snooze.err")
   for _ in $(seq 20); do [[ -s $live_state ]] && break; sleep 0.5; done
   cp "$live_state" "$OUT_DIR/live-snooze.json" 2>/dev/null
+  {
+    printf 'panel mode: %s\n' "$mode"
+    cat "$OUT_DIR/live-snooze.err"
+    cat "$OUT_DIR/live-snooze.json" 2>/dev/null || echo "no snooze.json"
+  } >>"$live_log"
   if [[ $mode == plugin ]] && jq -e '.step == "1h" and .until > 0' "$live_state" >/dev/null 2>&1; then
     live_write=pass
   fi
   [[ $live_write == pass ]] || failed=1
   row "Live tag writes its state" "The live tag's panel snoozes and its writer keeps the state" \
-    "omarchy-shell paperclip snooze on $base_name: mode '$mode', snooze.json a one-hour snooze" \
-    "$live_write" "live-snooze.json"
+    "after the restart, dev/loaded-code on the live tag's install until it matches (at most 60 s: $waited); then omarchy-shell paperclip snooze on $base_name: mode '$mode', snooze.json a one-hour snooze" \
+    "$live_write" "live-snooze.log"
   before=$(sha256sum <"$live_state" 2>/dev/null)
 
   upgrade=pass
