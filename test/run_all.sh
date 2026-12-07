@@ -40,8 +40,13 @@ run python3 test/test_release_hold.py
 run python3 test/test_workflows.py
 run bash dev/regression.sh --self-check
 # The mark under plain Qt, offscreen: its geometry, and that its motion stops.
+# The test workflow sets SMOKE_MARK=required, so a runner without qml6 fails
+# the build there instead of skipping the check.
 if command -v qml6 >/dev/null 2>&1; then
   run env QT_QPA_PLATFORM=offscreen timeout 30 qml6 test/smoke_mark.qml
+elif [ "${SMOKE_MARK:-}" = required ]; then
+  printf '!! FAILED: test/smoke_mark.qml: no qml6\n' >&2
+  failed=1
 else
   printf '== skipped test/smoke_mark.qml: no qml6\n'
 fi
