@@ -5,7 +5,7 @@
 #
 #   dev/release-hold install     create the lock ruleset, disabled; once per repository
 #   dev/release-hold set         hold: the lock is enforced
-#   dev/release-hold fix <pr> <sha>
+#   dev/release-hold fix <pr> <sha> [--merge]
 #                                let pull request <pr> through at its reviewed head <sha>:
 #                                lift the lock, merge <pr>, then enforce the lock again
 #   dev/release-hold lift        release: the lock is disabled
@@ -13,8 +13,9 @@
 #
 # The base is RELEASE_HOLD_BASE (develop). With a merge queue, fix refuses while another
 # pull request is queued, and removes any that enters during the fix, so the lock is down
-# only for it. Without one, fix squash-merges the pull request. Either way fix refuses any
-# head but <sha> before it lifts the lock, and the merge takes only <sha>.
+# only for it. Without one, fix squash-merges the pull request, or makes a merge commit with
+# --merge (a back-merge of main keeps main as a parent). Either way fix refuses any head but
+# <sha> before it lifts the lock, and the merge takes only <sha>.
 set -euo pipefail
 
 base=${RELEASE_HOLD_BASE:-develop}
@@ -88,13 +89,21 @@ install() {
 }
 
 fix() {
-  local pr=$1 sha=$2 n=0 queued stray head q
-  [[ $pr =~ ^[0-9]+$ && $sha =~ ^[0-9a-f]{40}$ ]] || die "usage: dev/release-hold fix <pr> <sha>"
+  local pr=$1 sha=$2 method=squash n=0 queued stray head q
+  [[ $pr =~ ^[0-9]+$ && $sha =~ ^[0-9a-f]{40}$ ]] || die "usage: dev/release-hold fix <pr> <sha> [--merge]"
+  case ${3:-} in
+    "") ;;
+    --merge) method=merge ;;
+    *) die "usage: dev/release-hold fix <pr> <sha> [--merge]" ;;
+  esac
   [ "$(enforcement)" = active ] || die "$base is not on hold: nothing to fix through"
   q=$(has_queue) || die "could not read the merge queue of $base"
   queued=$(queue)
   stray=$(others "$pr" <<< "$queued")
   [ -z "$stray" ] || die "the merge queue holds other pull requests: $(awk '{printf "#%s ", $1}' <<< "$stray")"
+  if [ "$method" = merge ] && [ "$q" = true ]; then
+    die "$base has a merge queue, which sets the merge method: fix without --merge"
+  fi
   head=$(gh pr view "$pr" -R "$repo" --json headRefOid -q .headRefOid)
   [ "$head" = "$sha" ] || die "#$pr is at $head, not the reviewed $sha: $base is still on hold"
   trap 'set_enforcement active' EXIT
@@ -118,7 +127,7 @@ fix() {
       sleep 5
     done
   else
-    gh pr merge "$pr" -R "$repo" --squash --match-head-commit "$sha" >/dev/null
+    gh pr merge "$pr" -R "$repo" --$method --match-head-commit "$sha" >/dev/null
   fi
   echo "release-hold: #$pr merged through the fix; $base is on hold again"
 }
@@ -132,7 +141,7 @@ case ${1:-} in
     echo "release-hold: $base is on hold"
     ;;
   fix)
-    fix "${2:-}" "${3:-}"
+    fix "${2:-}" "${3:-}" "${4:-}"
     ;;
   lift)
     set_enforcement disabled

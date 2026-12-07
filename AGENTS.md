@@ -272,7 +272,8 @@ Submitting it is a new owner decision, not a release step.
 
    A back-merge of `main` into `develop` made by hand is on a branch named
    `merge-main-X.Y.Z-into-develop`, never a task's branch (`docs/internals/releasing.md`,
-   *The release head*).
+   *The release head*). A conflicting one while a hold is set is a merge commit on that
+   branch, passed with `dev/release-hold fix <pr> <sha> --merge` (*The release hold*).
 
 ## File map
 
