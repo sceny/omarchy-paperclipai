@@ -358,14 +358,13 @@ at the call catches the next variant.
    no bound.
    Check: [`test/test_model.mjs`](../../test/test_model.mjs).
 13. **A pull request cannot weaken its own counting check.**
-   The counting check runs the checker from the base, but
-   `.github/workflows/counting-review.yml` still runs from the pull request's own
-   tree, so a pull request that edits that file can pass its own required check.
-   Until the fix in [#196](https://github.com/sceny/omarchy-paperclipai/issues/196),
-   Panel QA reads every change to `.github/workflows/` and
-   `dev/counting-review-check` for a weakened, skipped or narrowed check, and
-   sends it back if it finds one.
-   Check: pending (#196).
+   The required-workflow ruleset `counting-review workflow from develop` on
+   `develop` makes GitHub run `.github/workflows/counting-review.yml` from
+   `develop`'s copy, and that workflow runs `dev/counting-review-check` from the
+   pull request's base commit. A pull request changes neither, so its own
+   counting review is judged by the rules on `develop`. The check pins the base
+   checkout in the workflow.
+   Check: [`test/test_counting_review.py`](../../test/test_counting_review.py).
 
 A line marked `pending` has no check yet; the task named there adds it and
 changes the line. `test/test_security_rules.py` fails when a line has neither a
