@@ -10,8 +10,9 @@
 #   dev/release-hold lift        release: the lock is disabled
 #   dev/release-hold status      the lock's enforcement and the develop merge queue
 #
-# The base is RELEASE_HOLD_BASE (develop). fix refuses while another pull request is
-# queued, and removes any that enters during the fix, so the lock is down only for it.
+# The base is RELEASE_HOLD_BASE (develop). With a merge queue, fix refuses while another
+# pull request is queued, and removes any that enters during the fix, so the lock is down
+# only for it. Without one, fix squash-merges the pull request at the head it read.
 set -euo pipefail
 
 base=${RELEASE_HOLD_BASE:-develop}
@@ -41,6 +42,13 @@ set_enforcement() { # active | disabled
   gh api "repos/$repo/rulesets/$id" |
     jq --arg e "$1" '{name, target, enforcement: $e, conditions, rules, bypass_actors}' |
     gh api -X PUT "repos/$repo/rulesets/$id" --input - >/dev/null
+}
+
+has_queue() { # true when the base has a merge queue
+  gh api graphql -f query='query($o: String!, $n: String!, $b: String!) {
+    repository(owner: $o, name: $n) { mergeQueue(branch: $b) { __typename } } }' \
+    -f o="$owner" -f n="$name" -f b="$base" \
+    --jq '.data.repository.mergeQueue != null'
 }
 
 queue() { # "number node-id" for each pull request in the develop merge queue
@@ -78,7 +86,7 @@ install() {
 }
 
 fix() {
-  local pr=$1 n=0 queued stray
+  local pr=$1 n=0 queued stray head
   [[ $pr =~ ^[0-9]+$ ]] || die "usage: dev/release-hold fix <pr>"
   [ "$(enforcement)" = active ] || die "$base is not on hold: nothing to fix through"
   queued=$(queue)
@@ -86,23 +94,28 @@ fix() {
   [ -z "$stray" ] || die "the merge queue holds other pull requests: $(awk '{printf "#%s ", $1}' <<< "$stray")"
   trap 'set_enforcement active' EXIT
   set_enforcement disabled
-  gh api graphql -f query='mutation($id: ID!) {
-    enqueuePullRequest(input: {pullRequestId: $id}) { mergeQueueEntry { state } } }' \
-    -f id="$(gh pr view "$pr" -R "$repo" --json id -q .id)" >/dev/null
-  while :; do
-    queued=$(queue)
-    stray=$(others "$pr" <<< "$queued")
-    if [ -n "$stray" ]; then
-      set_enforcement active
-      named=$(awk -v pr="$pr" '$1 == pr' <<< "$queued")
-      while read -r _ node; do dequeue "$node"; done <<< "$(printf '%s\n%s\n' "$stray" "$named" | awk 'NF')"
-      die "a pull request entered the merge queue during the fix: $(awk '{printf "#%s ", $1}' <<< "$stray")removed with #$pr; $base is on hold again; run fix $pr again"
-    fi
-    if [ "$(gh pr view "$pr" -R "$repo" --json state -q .state)" = MERGED ]; then break; fi
-    n=$((n + 1))
-    [ "$n" -le "${RELEASE_HOLD_POLLS:-180}" ] || die "#$pr did not merge: $base is on hold again"
-    sleep 5
-  done
+  if [ "$(has_queue)" = true ]; then
+    gh api graphql -f query='mutation($id: ID!) {
+      enqueuePullRequest(input: {pullRequestId: $id}) { mergeQueueEntry { state } } }' \
+      -f id="$(gh pr view "$pr" -R "$repo" --json id -q .id)" >/dev/null
+    while :; do
+      queued=$(queue)
+      stray=$(others "$pr" <<< "$queued")
+      if [ -n "$stray" ]; then
+        set_enforcement active
+        named=$(awk -v pr="$pr" '$1 == pr' <<< "$queued")
+        while read -r _ node; do dequeue "$node"; done <<< "$(printf '%s\n%s\n' "$stray" "$named" | awk 'NF')"
+        die "a pull request entered the merge queue during the fix: $(awk '{printf "#%s ", $1}' <<< "$stray")removed with #$pr; $base is on hold again; run fix $pr again"
+      fi
+      if [ "$(gh pr view "$pr" -R "$repo" --json state -q .state)" = MERGED ]; then break; fi
+      n=$((n + 1))
+      [ "$n" -le "${RELEASE_HOLD_POLLS:-180}" ] || die "#$pr did not merge: $base is on hold again"
+      sleep 5
+    done
+  else
+    head=$(gh pr view "$pr" -R "$repo" --json headRefOid -q .headRefOid)
+    gh pr merge "$pr" -R "$repo" --squash --match-head-commit "$head" >/dev/null
+  fi
   echo "release-hold: #$pr merged through the fix; $base is on hold again"
 }
 
