@@ -933,26 +933,39 @@ class Twin(unittest.TestCase):
         self.assertEqual(ptc.drift(self.checker, self.rules_text, self.checker + "\n", self.rules_text),
                          ["dev/public-text-check"])
 
-    def fake_api(self, heads):
-        """heads: ref -> (checker, rules) of the twin; every ref but develop is an open pull request."""
+    def fake_api(self, heads, forks=None):
+        """heads: ref -> (checker, rules) of the twin; every ref but develop is an open pull request,
+        from the repository forks[ref] names (None: a fork that was deleted), else the twin itself."""
         twin = RULES["twin"]
+        forks = forks or {}
 
         def api(path, token):
             if path.startswith("/repos/%s/pulls?" % twin):
-                return [{"html_url": "https://github.com/%s/pull/%d" % (twin, i), "head": {"sha": ref}}
-                        for i, ref in enumerate(r for r in heads if r != "develop")]
+                pulls = []
+                for i, ref in enumerate(r for r in heads if r != "develop"):
+                    repo = forks.get(ref, twin)
+                    pulls.append({"html_url": "https://github.com/%s/pull/%d" % (twin, i),
+                                  "head": {"sha": ref, "repo": None if repo is None else {"full_name": repo}}})
+                return pulls
             name, ref = re.match(r"/repos/[^/]+/[^/]+/contents/(.+)\?ref=(.+)$", path).groups()
             text = heads[ref][ptc.TWIN_FILES.index(name)]
             return {"content": base64.b64encode(text.encode()).decode()}
         return api
 
-    def check(self, heads):
-        with mock.patch.object(ptc, "api", self.fake_api(heads)):
+    def check(self, heads, forks=None):
+        with mock.patch.object(ptc, "api", self.fake_api(heads, forks)):
             return ptc.check_twin(RULES, "token", SCRIPT)
 
     def test_it_matches_the_twin_s_develop(self):
         where, differ = self.check({"develop": (self.checker, self.twin_rules())})
         self.assertEqual((where, differ), ("%s develop" % RULES["twin"], []))
+
+    def test_a_head_from_a_fork_or_a_deleted_fork_is_not_the_twin(self):
+        for fork in ("someone/omarchy-paperclipai", None):
+            with self.subTest(fork=fork):
+                where, differ = self.check({"develop": (self.checker + "# old\n", self.twin_rules()),
+                                            "aaa": (self.checker, self.twin_rules())}, forks={"aaa": fork})
+                self.assertEqual((where, differ), (None, ["dev/public-text-check"]))
 
     def test_a_change_made_in_both_lands_one_pull_request_at_a_time(self):
         where, differ = self.check({"develop": (self.checker + "# old\n", self.twin_rules()),
