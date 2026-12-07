@@ -417,6 +417,10 @@ run by `.github/workflows/counting-review.yml`. It is a required status check on
   pull request's. The pull request's own first line must be a session line.
 - A merge that skips the queue (`gh pr merge`) needs the same green status on
   the head, so it passes through the same check.
+- A review does not clear a `pull_request` run that failed before the review was
+  posted: that run stays red, and the queue counts it. The *Checks* procedure in
+  `AGENTS.md` re-runs the failed `pull_request` runs of `counting-review` and
+  `public-text` on the head before the queue is asked.
 - The `release` run's sync of `develop` pushes a merge commit with the deploy
   key, which skips the merge queue, so no pull request run checks it. The publish
   job therefore checks the rule first, on the pull request into `main` that
