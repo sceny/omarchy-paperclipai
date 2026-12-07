@@ -1,0 +1,22 @@
+{
+  "pull_request": {
+    "number": 1,
+    "html_url": "https://github.com/sceny/omarchy-paperclipai/pull/1",
+    "body": "<!-- session:plugin-devops -->\n\nA head pushed after its review.",
+    "head": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  },
+  "reviews": [
+    {
+      "id": 1,
+      "html_url": "https://github.com/sceny/omarchy-paperclipai/pull/1#pullrequestreview-1",
+      "state": "COMMENTED",
+      "commit_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "submitted_at": "2026-12-07T09:00:00Z",
+      "body": "<!-- session:panel-qa -->\n\nLooks right."
+    }
+  ],
+  "head_commit": {
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "commit": {"committer": {"date": "2026-12-07T10:00:00Z"}}
+  }
+}

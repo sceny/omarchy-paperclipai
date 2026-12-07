@@ -388,6 +388,34 @@ issue's run takes effect only once `main` carries the workflow.
   repository's `develop` or the head of one of its open pull requests, so the
   pair lands one pull request at a time.
 
+## A review that counts: `counting-review`
+
+The rule in *Checks* of `AGENTS.md` is enforced by `dev/counting-review-check`,
+run by `.github/workflows/counting-review.yml`. It is a required status check on
+`develop` in the ruleset `develop requires public-text`, next to `public-text`.
+
+- It runs on a pull request into `develop` (opened, synchronized, reviewed,
+  edited) and on a merge group. A merge group's run reads the pull request its
+  queue branch names (`gh-readonly-queue/develop/pr-<n>-<base sha>`), with its
+  reviews as they stand when the merge is asked for.
+- It passes on a review that is `COMMENTED` or `APPROVED` (not dismissed or
+  pending), on the pull request's head commit, submitted after that head's last
+  commit, whose first line is a session line naming a session other than the
+  pull request's. The pull request's own first line must be a session line.
+- A merge that skips the queue (`gh pr merge`) needs the same green status on
+  the head, so it passes through the same check.
+- The `release` run's sync of `develop` pushes a merge commit with the deploy
+  key, which skips the merge queue, so no pull request run checks it. The publish
+  job therefore checks the rule first, on the pull request into `main` that
+  brought the commit (`dev/counting-review-check --commit`), before it tags or
+  publishes anything; the sync then posts the `counting-review` status on the
+  commit it pushes to `develop`. A pull request into `main` without a review that
+  counts stops the release.
+- `test/test_counting_review.py` holds one fixture per case in
+  `test/fixtures/counting-review/`: no review, a review on an older head, one
+  submitted before the head's last commit, the same session, no session line,
+  a body without one, a dismissed review, and a counting review.
+
 ## Every pull request into `main`: the marketplace's checks
 
 The `marketplace-check` job runs the marketplace's own validation and
