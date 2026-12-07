@@ -12,7 +12,7 @@
       "state": "COMMENTED",
       "commit_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "submitted_at": "2026-12-07T11:00:00Z",
-      "body": "<!-- session:panel-qa -->\n\nLooks right."
+      "body": "<!-- session:panel-qa -->\n\n**Approved.**\n\nLooks right."
     }
   ],
   "head_commit": {

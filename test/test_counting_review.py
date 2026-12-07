@@ -31,6 +31,8 @@ CASES = {
     "no-session-line": (1, "has no session line as its first line"),
     "body-no-session": (1, "the pull request has no session line"),
     "dismissed": (1, "is DISMISSED, which does not count"),
+    "changes-requested": (1, "says changes requested, which does not count"),
+    "no-verdict-line": (1, "has no verdict line after its session line"),
     "counting": (0, "counts on head"),
 }
 
@@ -64,6 +66,17 @@ class SessionLine(unittest.TestCase):
 
     def test_crlf_first_line(self):
         self.assertEqual(module.session_of("<!-- session:plugin-devops -->\r\nText"), "plugin-devops")
+
+
+class VerdictLine(unittest.TestCase):
+    def test_first_non_blank_line_after_the_session_line(self):
+        self.assertEqual(module.verdict_of("<!-- session:panel-qa -->\n**Approved.**\nText"), "**Approved.**")
+        self.assertEqual(module.verdict_of("<!-- session:panel-qa -->\r\n\r\n**Approved.**\r\n"), "**Approved.**")
+
+    def test_the_session_line_is_not_a_verdict(self):
+        self.assertIsNone(module.verdict_of("<!-- session:panel-qa -->"))
+        self.assertIsNone(module.verdict_of("<!-- session:panel-qa -->\n\n"))
+        self.assertIsNone(module.verdict_of(None))
 
 
 def read(*parts):

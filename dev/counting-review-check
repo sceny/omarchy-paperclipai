@@ -29,6 +29,8 @@ from datetime import datetime
 
 REPOSITORY = "sceny/omarchy-paperclipai"
 COUNTING_STATES = ("APPROVED", "COMMENTED")
+APPROVED = "**Approved.**"
+CHANGES_REQUESTED = "**Changes requested.**"
 SESSION_LINE = re.compile(r"<!-- session:([A-Za-z0-9._-]+) -->")
 QUEUE_BRANCH = re.compile(r"/pr-(\d+)-[0-9a-f]+$")
 
@@ -37,6 +39,12 @@ def session_of(text):
     first = (text or "").split("\n", 1)[0].strip()
     found = SESSION_LINE.fullmatch(first)
     return found.group(1) if found else None
+
+
+def verdict_of(text):
+    """The first non-blank line after the session line, or None."""
+    rest = [line.strip() for line in (text or "").split("\n")[1:]]
+    return next((line for line in rest if line), None)
 
 
 def when(stamp):
@@ -59,6 +67,11 @@ def review_problem(review, head, own, head_committed):
         return "has no session line as its first line"
     if reviewer == own:
         return "is from the pull request's own session (%s)" % own
+    verdict = verdict_of(review.get("body"))
+    if verdict == CHANGES_REQUESTED:
+        return "says changes requested, which does not count"
+    if verdict != APPROVED:
+        return "has no verdict line after its session line (%s)" % APPROVED
     return None
 
 

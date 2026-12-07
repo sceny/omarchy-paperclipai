@@ -143,7 +143,10 @@ reviews never count. Every pull request and review here is posted under one
 GitHub login, so the login does not tell them apart: the first line of the
 pull request's body and of each review names who wrote it
 (`<!-- session:<name> -->`), and a review counts when its name differs from
-the pull request's. A review without that line does not count.
+the pull request's. A review without that line does not count. The first
+non-blank line after the session line is the verdict: a review counts only
+when it is `**Approved.**`; `**Changes requested.**` and a missing verdict line
+do not count.
 
 The `counting-review` check enforces this rule. It is a required status check
 on `develop` (`dev/counting-review-check`, run by `.github/workflows/counting-review.yml`),
