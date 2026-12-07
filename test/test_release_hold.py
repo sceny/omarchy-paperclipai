@@ -14,6 +14,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "dev" / "release-hold"
+SHA = "0123456789abcdef0123456789abcdef01234567"
+OTHER = "fedcba9876543210fedcba9876543210fedcba98"
 
 FAKE_GH = r'''#!/usr/bin/env python3
 import json, os, subprocess, sys
@@ -60,7 +62,7 @@ if argv[:2] == ["api", "graphql"]:
         number = f["id"].removeprefix("PR_")
         if state["enforcement"] == "active":
             fail("Pull request Cannot update this protected ref.")
-        state["log"].append(f"enqueue {number}")
+        state["log"].append(f"enqueue {number} {f['sha']}")
         if state["merge"]:
             state["prs"][number] = "MERGED"
         else:
@@ -68,6 +70,8 @@ if argv[:2] == ["api", "graphql"]:
         save()
         print('{"data": {}}')
     elif "__typename" in f["query"]:
+        if state["probe_fails"]:
+            fail("GraphQL: API rate limit exceeded")
         merge_queue = {"__typename": "MergeQueue"} if state["has_queue"] else None
         emit(json.dumps({"data": {"repository": {"mergeQueue": merge_queue}}}))
     else:
@@ -141,7 +145,7 @@ failures = []
 cases = 0
 
 
-def run(workdir, args, exists=True, enforcement="active", queue=(), merge=True, polls="180", stray=None, has_queue=True):
+def run(workdir, args, exists=True, enforcement="active", queue=(), merge=True, polls="180", stray=None, has_queue=True, probe_fails=False):
     state = {
         "exists": exists,
         "enforcement": enforcement,
@@ -152,7 +156,8 @@ def run(workdir, args, exists=True, enforcement="active", queue=(), merge=True, 
         "reads": 0,
         "stray": stray,
         "has_queue": has_queue,
-        "head": "abc123",
+        "probe_fails": probe_fails,
+        "head": SHA,
     }
     state_path = Path(workdir, "state.json")
     state_path.write_text(json.dumps(state))
@@ -200,72 +205,104 @@ def main():
         rc, out, st = run(workdir, ["lift"], enforcement="active")
         check("lift disables the lock", rc == 0 and st["enforcement"] == "disabled", out)
 
-        rc, out, st = run(workdir, ["fix", "160"], enforcement="disabled")
+        rc, out, st = run(workdir, ["fix", "160", SHA], enforcement="disabled")
         check(
             "fix refuses when not held",
             rc != 0 and "not on hold" in out and not st["log"],
             out,
         )
 
-        rc, out, st = run(workdir, ["fix", "160"], enforcement="active", queue=[161])
+        rc, out, st = run(workdir, ["fix", "160", SHA], enforcement="active", queue=[161])
         check(
             "fix refuses while another pull request is queued",
             rc != 0 and "other pull requests" in out and st["enforcement"] == "active" and not st["log"],
             f"{out} {st['log']}",
         )
 
-        rc, out, st = run(workdir, ["fix", "pr160"], enforcement="active")
+        rc, out, st = run(workdir, ["fix", "pr160", SHA], enforcement="active")
         check("fix refuses a non-number", rc != 0 and "usage" in out, out)
 
         rc, out, st = run(workdir, ["fix", "160"], enforcement="active")
         check(
+            "fix refuses without the reviewed sha",
+            rc != 0 and "usage" in out and not st["log"] and st["enforcement"] == "active",
+            f"{out} {st['log']}",
+        )
+
+        rc, out, st = run(workdir, ["fix", "160", OTHER], enforcement="active")
+        check(
+            "fix refuses a head other than the reviewed one, before it lifts the lock",
+            rc != 0 and "reviewed" in out and not st["log"] and st["enforcement"] == "active",
+            f"{out} {st['log']}",
+        )
+
+        rc, out, st = run(workdir, ["fix", "160", OTHER], enforcement="active", has_queue=False)
+        check(
+            "without a merge queue, fix refuses a head other than the reviewed one",
+            rc != 0 and "reviewed" in out and not st["log"] and st["enforcement"] == "active",
+            f"{out} {st['log']}",
+        )
+
+        rc, out, st = run(workdir, ["fix", "160", SHA], enforcement="active")
+        check(
             "fix lifts, merges the named pull request, enforces again",
             rc == 0
-            and st["log"] == ["PUT enforcement=disabled", "enqueue 160", "PUT enforcement=active"]
+            and st["log"] == ["PUT enforcement=disabled", f"enqueue 160 {SHA}", "PUT enforcement=active"]
             and st["enforcement"] == "active",
             f"{out} {st['log']}",
         )
 
-        rc, out, st = run(workdir, ["fix", "160"], enforcement="active", merge=False, polls="0")
+        rc, out, st = run(workdir, ["fix", "160", SHA], enforcement="active", merge=False, polls="0")
         check(
             "fix enforces again when the pull request does not merge",
             rc != 0
             and "did not merge" in out
-            and st["log"] == ["PUT enforcement=disabled", "enqueue 160", "PUT enforcement=active"]
+            and st["log"] == ["PUT enforcement=disabled", f"enqueue 160 {SHA}", "PUT enforcement=active"]
             and st["enforcement"] == "active",
             f"{out} {st['log']}",
         )
 
         rc, out, st = run(
-            workdir, ["fix", "160"], enforcement="active", merge=False, polls="4", stray=(3, 162)
+            workdir, ["fix", "160", SHA], enforcement="active", merge=False, polls="4", stray=(3, 162)
         )
         check(
             "fix enforces again, dequeues a pull request that enters mid-wait and the named one, and stops",
             rc != 0
             and "#162" in out
             and "merged through the fix" not in out
-            and st["log"][:5] == ["PUT enforcement=disabled", "enqueue 160", "PUT enforcement=active", "dequeue 162", "dequeue 160"]
+            and st["log"][:5] == ["PUT enforcement=disabled", f"enqueue 160 {SHA}", "PUT enforcement=active", "dequeue 162", "dequeue 160"]
             and st["queue"] == []
             and st["enforcement"] == "active",
             f"{out} {st['log']} {st['queue']}",
         )
 
-        rc, out, st = run(workdir, ["fix", "160"], enforcement="active", has_queue=False)
+        rc, out, st = run(workdir, ["fix", "160", SHA], enforcement="active", probe_fails=True)
+        check(
+            "fix stops with the lock still active when the merge queue cannot be read, merging nothing",
+            rc != 0
+            and "could not read the merge queue" in out
+            and st["log"] == []
+            and st["prs"] == {}
+            and st["enforcement"] == "active",
+            f"{out} {st['log']}",
+        )
+
+        rc, out, st = run(workdir, ["fix", "160", SHA], enforcement="active", has_queue=False)
         check(
             "without a merge queue, fix merges the pull request at its head, then enforces again",
             rc == 0
-            and st["log"] == ["PUT enforcement=disabled", "merge 160 abc123", "PUT enforcement=active"]
+            and st["log"] == ["PUT enforcement=disabled", f"merge 160 {SHA}", "PUT enforcement=active"]
             and st["prs"] == {"160": "MERGED"}
             and st["enforcement"] == "active"
             and "merged through the fix" in out,
             f"{out} {st['log']}",
         )
 
-        rc, out, st = run(workdir, ["fix", "160"], enforcement="active", has_queue=False, merge=False)
+        rc, out, st = run(workdir, ["fix", "160", SHA], enforcement="active", has_queue=False, merge=False)
         check(
             "without a merge queue, a refused merge enforces again",
             rc != 0
-            and st["log"] == ["PUT enforcement=disabled", "merge 160 abc123", "PUT enforcement=active"]
+            and st["log"] == ["PUT enforcement=disabled", f"merge 160 {SHA}", "PUT enforcement=active"]
             and st["enforcement"] == "active",
             f"{out} {st['log']}",
         )

@@ -189,12 +189,13 @@ Submitting it is a new owner decision, not a release step.
   check).
 - **The hold on `develop`** (`docs/internals/releasing.md`, *The release hold*):
   the release manager runs `dev/release-hold set` once the release-prepare pull
-  request is approved and green, lands it with `dev/release-hold fix <pr>`, and
-  runs `dev/release-hold lift` after step 3 or when the release is called off.
+  request is approved and green, lands it with `dev/release-hold fix <pr> <sha>`
+  (the head the review read), and runs `dev/release-hold lift` after step 3 or
+  when the release is called off.
   While it is set, the merge queue and pushes refuse every update to `develop`,
-  except the one pull request named by `fix <pr>`, which lands while the lock is
-  down for that merge. Every fix to the candidate during steps 1a to 1c goes
-  through `fix <pr>`.
+  except the one pull request named by `fix <pr> <sha>`, which lands while the lock
+  is down for that merge. Every fix to the candidate during steps 1a to 1c goes
+  through `fix <pr> <sha>`.
 
 1. **Pick the version**: a new feature raises Y (`0.2.0` → `0.3.0`), fixes
    alone raise Z (`0.2.0` → `0.2.1`).
