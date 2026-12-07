@@ -169,7 +169,11 @@ git rev-parse origin/develop^{tree}
 - A back-merge made by hand (a conflict the run cannot merge) is on a branch
   named `merge-main-X.Y.Z-into-develop`, never a task's branch: GitHub's merge
   message names the head branch, and `develop`'s `public-text` check reads that
-  message.
+  message. With a merge queue on `develop`, the queue squashes that pull request
+  and `fix --merge` is refused (below), so no route through the hold keeps `main`
+  a parent of `develop`: the release manager decides how it lands. Without a merge
+  queue, `fix <pr> <sha> --merge` passes it, as a merge commit, and `main` stays a
+  parent of `develop`.
 - Tested in `test/test_release_head.py`, which builds the case in a throwaway
   repository: the commit that fails on `develop` passes on the release head.
 
@@ -183,7 +187,7 @@ sync of `develop` to `main` still lands while held.
 ```bash
 dev/release-hold install     # once per repository: the lock, disabled
 dev/release-hold set         # hold: the lock is enforced
-dev/release-hold fix 123 <sha>   # let pull request 123 through while held, at its reviewed head
+dev/release-hold fix 123 <sha> [--merge]   # let pull request 123 through while held, at its reviewed head
 dev/release-hold lift        # release: the lock is disabled
 dev/release-hold status      # the lock's enforcement and the merge queue
 ```
@@ -207,9 +211,10 @@ dev/release-hold status      # the lock's enforcement and the merge queue
   while another pull request is queued. If another enters the queue during the
   window, the script enforces the lock again, removes that entry and `<pr>` from
   the queue, and stops; run `fix <pr> <sha>` again. Without a merge queue it
-  squash-merges with `--match-head-commit <sha>`. The lock is down for that window
-  only: a push to `develop` in that window lands. The fix is for the release
-  manager to run, not for a pull request's author.
+  squash-merges with `--match-head-commit <sha>`; `--merge` makes a merge commit
+  instead, and with a merge queue it is refused, since the queue sets the method.
+  The lock is down for that window only: a push to `develop` in that window lands.
+  The fix is for the release manager to run, not for a pull request's author.
 - `set`, `lift` and `fix` act on the lock at once. There is no status to post and
   no workflow to dispatch, so the hold works on a repository whose `main` has
   none of these scripts.

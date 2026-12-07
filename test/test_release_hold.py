@@ -130,7 +130,8 @@ if argv[:2] == ["pr", "view"]:
 if argv[:2] == ["pr", "merge"]:
     number = argv[2]
     head = argv[argv.index("--match-head-commit") + 1]
-    state["log"].append(f"merge {number} {head}")
+    method = "merge" if "--merge" in argv else "squash"
+    state["log"].append(f"merge {number} {head} {method}")
     save()
     if not state["merge"]:
         fail("Pull request is not mergeable")
@@ -291,7 +292,7 @@ def main():
         check(
             "without a merge queue, fix merges the pull request at its head, then enforces again",
             rc == 0
-            and st["log"] == ["PUT enforcement=disabled", f"merge 160 {SHA}", "PUT enforcement=active"]
+            and st["log"] == ["PUT enforcement=disabled", f"merge 160 {SHA} squash", "PUT enforcement=active"]
             and st["prs"] == {"160": "MERGED"}
             and st["enforcement"] == "active"
             and "merged through the fix" in out,
@@ -302,8 +303,32 @@ def main():
         check(
             "without a merge queue, a refused merge enforces again",
             rc != 0
-            and st["log"] == ["PUT enforcement=disabled", f"merge 160 {SHA}", "PUT enforcement=active"]
+            and st["log"] == ["PUT enforcement=disabled", f"merge 160 {SHA} squash", "PUT enforcement=active"]
             and st["enforcement"] == "active",
+            f"{out} {st['log']}",
+        )
+
+        rc, out, st = run(workdir, ["fix", "160", SHA, "--merge"], enforcement="active", has_queue=False)
+        check(
+            "fix --merge merges with a merge commit, then enforces again",
+            rc == 0
+            and st["log"] == ["PUT enforcement=disabled", f"merge 160 {SHA} merge", "PUT enforcement=active"]
+            and st["prs"] == {"160": "MERGED"}
+            and st["enforcement"] == "active",
+            f"{out} {st['log']}",
+        )
+
+        rc, out, st = run(workdir, ["fix", "160", SHA, "--squash"], enforcement="active", has_queue=False)
+        check(
+            "fix refuses an unknown flag before any change",
+            rc != 0 and "usage" in out and not st["log"] and st["enforcement"] == "active",
+            f"{out} {st['log']}",
+        )
+
+        rc, out, st = run(workdir, ["fix", "160", SHA, "--merge"], enforcement="active")
+        check(
+            "fix --merge refuses a merge queue, which sets the method, before any change",
+            rc != 0 and "merge queue" in out and not st["log"] and st["enforcement"] == "active",
             f"{out} {st['log']}",
         )
 
