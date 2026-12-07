@@ -5,14 +5,16 @@
 #
 #   dev/release-hold install     create the lock ruleset, disabled; once per repository
 #   dev/release-hold set         hold: the lock is enforced
-#   dev/release-hold fix <pr>    let pull request <pr> through: lift the lock, queue and
-#                                merge <pr>, then enforce the lock again
+#   dev/release-hold fix <pr> <sha>
+#                                let pull request <pr> through at its reviewed head <sha>:
+#                                lift the lock, merge <pr>, then enforce the lock again
 #   dev/release-hold lift        release: the lock is disabled
 #   dev/release-hold status      the lock's enforcement and the develop merge queue
 #
 # The base is RELEASE_HOLD_BASE (develop). With a merge queue, fix refuses while another
 # pull request is queued, and removes any that enters during the fix, so the lock is down
-# only for it. Without one, fix squash-merges the pull request at the head it read.
+# only for it. Without one, fix squash-merges the pull request. Either way fix refuses any
+# head but <sha> before it lifts the lock, and the merge takes only <sha>.
 set -euo pipefail
 
 base=${RELEASE_HOLD_BASE:-develop}
@@ -86,18 +88,20 @@ install() {
 }
 
 fix() {
-  local pr=$1 n=0 queued stray head
-  [[ $pr =~ ^[0-9]+$ ]] || die "usage: dev/release-hold fix <pr>"
+  local pr=$1 sha=$2 n=0 queued stray head
+  [[ $pr =~ ^[0-9]+$ && $sha =~ ^[0-9a-f]{40}$ ]] || die "usage: dev/release-hold fix <pr> <sha>"
   [ "$(enforcement)" = active ] || die "$base is not on hold: nothing to fix through"
   queued=$(queue)
   stray=$(others "$pr" <<< "$queued")
   [ -z "$stray" ] || die "the merge queue holds other pull requests: $(awk '{printf "#%s ", $1}' <<< "$stray")"
+  head=$(gh pr view "$pr" -R "$repo" --json headRefOid -q .headRefOid)
+  [ "$head" = "$sha" ] || die "#$pr is at $head, not the reviewed $sha: $base is still on hold"
   trap 'set_enforcement active' EXIT
   set_enforcement disabled
   if [ "$(has_queue)" = true ]; then
-    gh api graphql -f query='mutation($id: ID!) {
-      enqueuePullRequest(input: {pullRequestId: $id}) { mergeQueueEntry { state } } }' \
-      -f id="$(gh pr view "$pr" -R "$repo" --json id -q .id)" >/dev/null
+    gh api graphql -f query='mutation($id: ID!, $sha: GitObjectID!) {
+      enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $sha}) { mergeQueueEntry { state } } }' \
+      -f id="$(gh pr view "$pr" -R "$repo" --json id -q .id)" -f sha="$sha" >/dev/null
     while :; do
       queued=$(queue)
       stray=$(others "$pr" <<< "$queued")
@@ -113,8 +117,7 @@ fix() {
       sleep 5
     done
   else
-    head=$(gh pr view "$pr" -R "$repo" --json headRefOid -q .headRefOid)
-    gh pr merge "$pr" -R "$repo" --squash --match-head-commit "$head" >/dev/null
+    gh pr merge "$pr" -R "$repo" --squash --match-head-commit "$sha" >/dev/null
   fi
   echo "release-hold: #$pr merged through the fix; $base is on hold again"
 }
@@ -128,7 +131,7 @@ case ${1:-} in
     echo "release-hold: $base is on hold"
     ;;
   fix)
-    fix "${2:-}"
+    fix "${2:-}" "${3:-}"
     ;;
   lift)
     set_enforcement disabled
