@@ -288,11 +288,17 @@ Submitting it is a new owner decision, not a release step.
    gh release create vX.Y.Z --title "Paperclip X.Y.Z" --notes-file notes.md --verify-tag --latest
    ```
 
-   A back-merge of `main` into `develop` made by hand is on a branch named
-   `merge-main-X.Y.Z-into-develop`, never a task's branch (`docs/internals/releasing.md`,
-   *The release head*). With a merge queue on `develop`, a conflicting one has no route
-   that keeps `main` a parent: the queue squashes it, and `fix --merge` is refused
-   (*The release hold*). The release manager decides how it lands.
+   The back-merge is clean by design (`docs/internals/releasing.md`, *The
+   release head*). A minor or patch release cannot conflict: the release head
+   has `develop`'s tree and the hold keeps `develop` still. An urgent
+   `fix-X.Y.Z` lands the same change on `develop` first, through a normal pull
+   request, and merges into `main` only once
+   `git merge-tree --write-tree origin/develop <fix head>` exits 0. If it still
+   conflicts, the back-merge made by hand is on a branch named
+   `merge-main-X.Y.Z-into-develop`, never a task's branch, and the queue
+   squashes it; that is recorded on the status page and the release task, and
+   the next release head makes `main` an ancestor of `develop` again. Nobody
+   pushes a merge commit past the queue or the lock by hand.
 
 ## File map
 
