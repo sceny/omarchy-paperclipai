@@ -325,6 +325,15 @@ at the call catches the next variant.
    that drives it past the bound. A cut list cannot say a row is gone, so it is
    no bound.
    Check: [`test/test_model.mjs`](../../test/test_model.mjs).
+13. **A pull request cannot weaken its own counting check.**
+   The counting check runs the checker from the base, but
+   `.github/workflows/counting-review.yml` still runs from the pull request's own
+   tree, so a pull request that edits that file can pass its own required check.
+   Until the fix in [#196](https://github.com/sceny/omarchy-paperclipai/issues/196),
+   Panel QA reads every change to `.github/workflows/` and
+   `dev/counting-review-check` for a weakened, skipped or narrowed check, and
+   sends it back if it finds one.
+   Check: pending (#196).
 
 A line marked `pending` has no check yet; the task named there adds it and
 changes the line. `test/test_security_rules.py` fails when a line has neither a

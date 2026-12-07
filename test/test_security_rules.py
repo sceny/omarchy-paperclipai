@@ -139,7 +139,7 @@ class ListMatchesTests(unittest.TestCase):
         for item in every_pull_request_items():
             title = item.split("\n", 1)[0][:60]
             links = re.findall(r"\]\(\.\./\.\./(test/[^)#\s]+)\)", item)
-            pending = re.search(r"Check:\s*pending \(SCE-\d+\)", item)
+            pending = re.search(r"Check:\s*pending \(#\d+\)", item)
             self.assertTrue(links or pending, "no check and not pending: " + title)
             for link in links:
                 self.assertTrue(os.path.isfile(os.path.join(ROOT, link)), "missing check %s for: %s" % (link, title))
