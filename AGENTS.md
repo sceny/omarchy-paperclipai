@@ -42,7 +42,7 @@ only inside it, on its own image with a throwaway Paperclip instance
    instance ids, company or agent names, host names or inbox text. Examples and
    tests use made-up values.
 8. A change is a branch from `develop` and a pull request into `develop`.
-   `main`, releases and the marketplace are the plugin manager's.
+   `main` and releases are the plugin manager's.
 9. **Contributor code runs only after the owner has read about it and
    approved it, head by head.** Contributor code is any commit not written by
    the owner or a Sceny agent: a fork's pull request, an outside author's
@@ -149,8 +149,11 @@ before the merge is asked for.
 
 Releasing a version to Omarchy is always the owner's call. The steps below run
 in order; the detail, the checklist and the record templates are in
-`docs/internals/releasing.md`. Stop at a failed check, at a frozen `main`
-(step 0) and at the owner's go (step 1d), and report.
+`docs/internals/releasing.md`. Stop at a failed check and at the owner's go
+(step 1d), and report.
+
+Paperclip is not published to the Omarchy marketplace (owner's decision).
+Submitting it is a new owner decision, not a release step.
 
 - **Every release runs the same chain**, created together at the start
   (`docs/internals/releasing.md`, *The release template*). Three kinds: a
@@ -160,7 +163,7 @@ in order; the detail, the checklist and the record templates are in
   `fix-X.Y.Z` branch from `main`, into `main` and then `main` into `develop`,
   only after the owner's go. The chain: prepare (`dev/release-prepare`), the
   review with security check, the regression with the cold install, the
-  upgrade and the marketplace check by hand, the release security review, the
+  upgrade, the release security review, the
   owner's machine on the candidate, the owner's go, then merge, tag and
   publish. All of them stay in every kind; a new commit on the candidate runs
   them again on the new head.
@@ -168,13 +171,10 @@ in order; the detail, the checklist and the record templates are in
   verdict on one candidate SHA (`docs/internals/releasing.md`, *The release
   status page*). The owner is asked only when it reads PASS for all of them
   on that SHA; a row on another SHA counts as not done.
-- **Findings from outside become classes.** A fault the marketplace's
-  maintainer or a security report finds is fixed as its class, with a test or
-  lint that fails the build (`test/test_private_text.py`: private text on argv,
-  the clipboard), and its line in the per-pull-request review list
-  (`docs/internals/releasing.md`). The `marketplace-check` job runs the
-  marketplace's own checks on every pull request into `main`, so a finding
-  reaches us before the bots'.
+- **Findings from outside become classes.** A fault a security report or a user
+  finds is fixed as its class, with a test or lint that fails the build
+  (`test/test_private_text.py`: private text on argv, the clipboard), and its
+  line in the per-pull-request review list (`docs/internals/releasing.md`).
 - **A class is named by its mechanism, before the fix.** When a finding
   arrives, ours or from outside, its fix starts with the platform call that
   does the harm and the test that bans that call, checked against the source
@@ -187,12 +187,12 @@ in order; the detail, the checklist and the record templates are in
 - **A release closes with** a full regression in the rig (a regression
   record; what the rig cannot judge, and every open `needs-owner-setup`
   issue, goes on a *needs the owner's setup* list),
-  a cold install and an upgrade from the live tag, the marketplace check by
-  hand on the candidate, and the Plugin Security Reviewer's review: the whole
+  a cold install and an upgrade from the live tag, and the Plugin Security
+  Reviewer's review: the whole
   plugin against its threat model plus `last-tag..candidate`, every release. A
   FAIL rejects the candidate (`docs/internals/releasing.md`).
-- **Questions from outside are answered the same day:** the maintainer's
-  comments on a marketplace issue, and any open upstream report, are answered
+- **Questions from outside are answered the same day:** replies on an open
+  upstream report are answered
   or routed to their owner on the day they arrive (the plugin manager's daily
   check).
 - **The hold on `develop`** (`docs/internals/releasing.md`, *The release hold*):
@@ -204,22 +204,6 @@ in order; the detail, the checklist and the record templates are in
   down for that merge. Every fix to the candidate during steps 1a to 1c goes
   through `fix <pr>`.
 
-0. **Check the freeze.** Each open `marketplace-review` issue here points to a
-   marketplace issue, and that issue says whether its review is still open:
-
-   ```bash
-   gh issue list --label marketplace-review --state open --json number,body \
-     --jq '.[] | "\(.number) \(.body | capture("omacom/omarchy-plugin-marketplace#(?<n>[0-9]+)").n)"' |
-   while read -r ours theirs; do
-     echo "#$ours -> omacom/omarchy-plugin-marketplace#$theirs $(gh issue view "$theirs" \
-       --repo omacom/omarchy-plugin-marketplace --json state -q .state)"
-   done
-   ```
-
-   `OPEN`: a review is in progress and `main` is frozen: say so and release
-   nothing. `CLOSED`: the two are out of sync; read the marketplace issue's
-   last report, comment the outcome on ours and close it. No output: nothing
-   is under review.
 1. **Pick the version**: a new feature raises Y (`0.2.0` → `0.3.0`), fixes
    alone raise Z (`0.2.0` → `0.2.1`).
    **Prepare on a branch from `develop`** with `dev/release-prepare X.Y.Z`: it
@@ -236,8 +220,7 @@ in order; the detail, the checklist and the record templates are in
    holds their verdicts on that SHA.
 
 1a. **Regression and install checks** (`docs/internals/releasing.md`): the full
-   regression in the rig, a cold install, an upgrade from the live tag, and the
-   marketplace check by hand on the candidate. Every failure is fixed on
+   regression in the rig, a cold install, an upgrade from the live tag. Every failure is fixed on
    `develop` and the checks run again on the new head.
 1b. **Security review** by the Plugin Security Reviewer, after the regression
    has passed: the whole plugin against its threat model, every release, plus
@@ -247,7 +230,7 @@ in order; the detail, the checklist and the record templates are in
 1c. **Bring the owner** the status page: the regression record, the security
    verdict and the *needs the owner's setup* list, in one request, once, with
    every item, only after every agent check (review, full regression, cold
-   install, upgrade, marketplace check, security review) passed on **one exact
+   install, upgrade, security review) passed on **one exact
    candidate SHA**. The request names that SHA. A new commit on the candidate
    voids every check and any open request: they run again on the new head
    before anyone asks. Before the request the owner's machine runs that SHA
@@ -260,8 +243,7 @@ in order; the detail, the checklist and the record templates are in
    install, paste or run anything (`docs/internals/releasing.md`, *The owner's
    request*).
 1d. **The owner's go, for this release.** Nothing touches `main` (a merge, a
-   tag, a release) and nothing is filed on or edited in the Omarchy marketplace
-   before the owner has said go for this release, after 1c. A go for one
+   tag, a release) before the owner has said go for this release, after 1c. A go for one
    release is not a go for the next; an urgent fix for users needs its own.
 2. **Merge the release head into `main`.** `dev/release-head X.Y.Z` makes
    `release-head-X.Y.Z`: one commit on `origin/main` whose tree is
@@ -272,9 +254,6 @@ in order; the detail, the checklist and the record templates are in
    squashed (a single-parent commit on `main` fails the `release` run after it
    tags). The `check` job of the `release` workflow fails while the version in
    `manifest.json` is already tagged or has no CHANGELOG section with entries.
-   The `marketplace-check` job runs the marketplace's own validation and
-   security baseline on the same head and fails where its bots would
-   (`docs/internals/releasing.md`).
 3. **The `release` workflow tags and publishes** when the merge lands on
    `main`: it tags the merge commit `vX.Y.Z` and publishes the release with
    that CHANGELOG section as its notes. It brings `develop` level with `main`:
@@ -293,82 +272,6 @@ in order; the detail, the checklist and the record templates are in
    A back-merge of `main` into `develop` made by hand is on a branch named
    `merge-main-X.Y.Z-into-develop`, never a task's branch (`docs/internals/releasing.md`,
    *The release head*).
-
-4. **Request the marketplace review** (`omacom/omarchy-plugin-marketplace`)
-   once the release is published and the owner has said go for the request
-   (1d), with the text below as it stands. It is filed from a session, not
-   from CI (CI cannot open issues in another repository). Paperclip is not
-   listed yet, so this is the plugin submission form, not the verify form
-   (the marketplace's `SUBMISSION.md`): the owner confirms the five checklist
-   statements and sees the title and body before the issue is created. Take
-   the category and the one to three tags from the lists in `SUBMISSION.md`,
-   exactly as written there.
-
-   ```bash
-   cat > /tmp/paperclip-submission.md <<EOF
-   ### Repository URL
-
-   https://github.com/sceny/omarchy-paperclipai
-
-   ### Category
-
-   <one category from SUBMISSION.md>
-
-   ### Tags
-
-   <one to three tags from SUBMISSION.md>
-
-   ### Suggest a missing tag
-
-   _No response_
-
-   ### Maintainer notes
-
-   _No response_
-
-   ### Submission checklist
-
-   - [x] The repository is public and contains installation and removal instructions.
-   - [x] I have documented the plugin license and any external dependencies.
-   - [x] I confirm that I own or have permission to submit this plugin and its preview assets.
-   - [x] The plugin does not overwrite user configuration without explicit consent.
-   - [x] I understand that approval is for listing and is not a security review.
-   EOF
-   gh issue create --repo omacom/omarchy-plugin-marketplace --title "[Plugin]: Paperclip" --body-file /tmp/paperclip-submission.md
-   ```
-
-   Once the plugin is listed, this step is the *Verify and publish a newer
-   upstream commit* form instead, with plugin id `sceny.paperclipai` and the
-   full SHA of the current head of `main`.
-
-   Then open the tracking issue here, labelled `marketplace-review` (create the
-   label the first time), with the marketplace issue and the commit under
-   review in its body:
-
-   ```bash
-   gh issue create --label marketplace-review \
-     --title "Marketplace review: omacom/omarchy-plugin-marketplace#<n> (vX.Y.Z)" \
-     --body "Marketplace: omacom/omarchy-plugin-marketplace#<n>
-   Commit under review: $(git rev-parse origin/main)"
-   ```
-
-   Status notes (bot reports matched, the maintainer's requests) go on that
-   issue as comments, never into commits.
-
-   Then report to the owner: the release link, the marketplace issue, the
-   tracking issue, and that `main` is frozen.
-5. **Freeze `main` while the marketplace issue is open** (the check is step 0).
-   The marketplace checks, reviews and publishes one exact commit, and refuses
-   to publish when `main` moved after its checks. Merge nothing into `main`
-   meanwhile; work keeps landing on `develop`. The freeze ends when the
-   marketplace closes its issue; the freeze check then finds the two out of
-   sync and syncs them.
-6. **If `main` moves during the freeze anyway:** edit the submission issue
-   (every edit makes the bots check the current head of `main`; the submission
-   form has no commit field), wait until both bot reports (validation and
-   security baseline) name the new commit, tell the maintainer in a comment
-   which commit is ready and whether the reported capabilities changed, and
-   put the new commit on the tracking issue.
 
 ## File map
 
@@ -400,7 +303,6 @@ in order; the detail, the checklist and the record templates are in
 | `dev/develop-sync` | the `release` workflow's commit that brings `develop` level with `main` |
 | `dev/release-hold` | the hold on `develop`: the lock's set, fix, lift and status |
 | `dev/release-notes` | the `release` workflow's reading of the version and its CHANGELOG section |
-| `dev/marketplace-check.mjs` | the marketplace's own checks on one commit |
 | `CHANGELOG.md` | what's new, each version's notes |
 | `test/` | the checks; `test/run_all.sh` runs them |
 | `docs/security.md` | what the plugin promises |

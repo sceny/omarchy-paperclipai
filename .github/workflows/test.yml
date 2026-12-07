@@ -16,7 +16,19 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+      # The mark's smoke test loads PaperclipMark.qml under plain Qt; the qml
+      # runtime shows its root Item in a QtQuick.Window. run_all.sh looks for
+      # qml6, which older Ubuntu releases ship only as /usr/lib/qt6/bin/qml.
+      - name: Qt 6 Quick and Quick Shapes, for the mark's smoke test
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            qml-qt6 qml6-module-qtquick qml6-module-qtquick-shapes \
+            qml6-module-qtquick-window
+          command -v qml6 || sudo ln -s /usr/lib/qt6/bin/qml /usr/local/bin/qml6
       - name: Every check that needs no desktop
+        env:
+          SMOKE_MARK: required
         run: test/run_all.sh
       - name: The public-text checker and its rules match the twin repository's
         env:

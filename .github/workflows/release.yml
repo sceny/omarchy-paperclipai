@@ -19,8 +19,7 @@ name: release
 # `dev/release-prepare X.Y.Z` makes a branch that passes the first check.
 # Two jobs because GitHub takes no expression under `permissions`: a file
 # with one fails every run in 0 s.
-# A push to main whose version is already tagged does nothing. The
-# marketplace review is still requested by hand.
+# A push to main whose version is already tagged does nothing.
 
 on:
   pull_request:

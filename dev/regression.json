@@ -1,7 +1,7 @@
 {
   "script": "dev/regression.sh",
   "steps": "tests,rig,script",
-  "marketplace": true,
+  "marketplace": false,
   "upgrade_from": "live-tag",
   "owner_only": [
     {"what": "Notification daemon and Do Not Disturb", "why": "The rig has no owner's notification daemon", "owner": "Checks it on their own desktop"},

@@ -46,3 +46,49 @@ rig.
 
 Contributor code goes through `dev/sandbox run` only, after the owner's go for
 that head (`AGENTS.md`, rule 9); never `dev`, never the host.
+
+## A long run from an agent session
+
+A command an agent starts from a heartbeat stops when that heartbeat's session
+ends, and anything chained after it (`; echo $? > exit.txt`) stops with it, so
+the run leaves no exit record. `setsid` outlives the heartbeat but stays in the
+Paperclip service's cgroup: a restart of Paperclip kills it, again with no
+record. So a full `dev/regression` started by an agent runs as a transient
+systemd user unit, outside that cgroup, and systemd writes `exit.txt` however
+the run ends.
+
+This shape and nothing else (any other command in a hand-made unit needs the
+owner's approval first): `systemd-run --user --collect`, slice
+`sandbox.slice`, unit `plugin-regression-<sha7>`, the real `HOME`, `--out`
+under `~/.local/state/<task>/regression-<sha7>/`. No `enable`, no unit file on
+disk, no change to the slice or to the Paperclip service. Run it from a
+`sceny/omarchy-devices` checkout:
+
+```sh
+sha=<full 40-hex candidate SHA>; sha7=${sha:0:7}; task=<task id, lower case>
+unit=plugin-regression-$sha7
+home=$(getent passwd "$(id -u)" | cut -d: -f6)   # the real HOME, not the session's
+ev=$home/.local/state/$task/regression-$sha7
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+if systemctl --user is-active --quiet "$unit"; then echo "$unit is running"; else
+  mkdir -p "$ev" && rm -f "$ev/exit.txt" "$ev/regression.stdout"
+  systemd-run --user --collect --unit="$unit" --slice=sandbox.slice \
+    --working-directory="$PWD" --setenv=HOME="$home" \
+    -p StandardOutput=append:"$ev/regression.stdout" \
+    -p StandardError=append:"$ev/regression.stdout" \
+    -p ExecStopPost="/bin/sh -c 'echo result=\$\$SERVICE_RESULT code=\$\$EXIT_CODE status=\$\$EXIT_STATUS > $ev/exit.txt'" \
+    "$PWD/dev/regression" "$sha" --repo sceny/omarchy-paperclipai --out "$ev"
+fi
+```
+
+- One run per SHA: while `systemctl --user is-active plugin-regression-<sha7>`
+  says `active`, do not start a second. `systemctl --user status` on it shows
+  the run; `--collect` removes the unit when it ends.
+- The unit gets the user manager's environment, not the session's: `gh`
+  answers from the owner's own login, and no token of the session reaches it.
+- `exit.txt` reads `result=success code=exited status=0` for PASS; `status=1`
+  is FAIL and `status=2` NOT PASS (`docs/internals/releasing.md`, *Regression
+  in the rig*). Any other `result` (`signal`, `timeout`, ...) is a run that
+  did not finish. **No `exit.txt` once the unit is gone (a reboot, a power
+  loss) is a failed run, never a pass.**
+- After it ends, `dev/sandbox verify-clean`, as after every session.

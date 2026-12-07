@@ -41,6 +41,13 @@ def fail(msg):
     sys.exit(1)
 
 
+def emit(text):
+    if "--jq" in argv:
+        jq = argv[argv.index("--jq") + 1]
+        text = subprocess.run(["jq", "-r", jq], input=text, capture_output=True, text=True, check=True).stdout
+    print(text, end="")
+
+
 if argv[:2] == ["api", "graphql"]:
     f = fields(argv)
     if "dequeuePullRequest" in f["query"]:
@@ -60,19 +67,18 @@ if argv[:2] == ["api", "graphql"]:
             state["queue"].append(int(number))
         save()
         print('{"data": {}}')
+    elif "__typename" in f["query"]:
+        merge_queue = {"__typename": "MergeQueue"} if state["has_queue"] else None
+        emit(json.dumps({"data": {"repository": {"mergeQueue": merge_queue}}}))
     else:
         state["reads"] += 1
         stray = state["stray"]
         if stray and state["reads"] == stray[0]:
             state["queue"].append(stray[1])
         save()
-        out = json.dumps({"data": {"repository": {"mergeQueue": {"entries": {"nodes": [
+        emit(json.dumps({"data": {"repository": {"mergeQueue": {"entries": {"nodes": [
             {"pullRequest": {"number": q, "id": f"PR_{q}"}} for q in state["queue"]
-        ]}}}}})
-        if "--jq" in argv:
-            jq = argv[argv.index("--jq") + 1]
-            out = subprocess.run(["jq", "-r", jq], input=out, capture_output=True, text=True, check=True).stdout
-        print(out, end="")
+        ]}}}}}))
     sys.exit(0)
 
 if argv[:2] == ["api", "--paginate"]:
@@ -108,10 +114,24 @@ if argv[:1] == ["api"] and "/rulesets/" in argv[1]:
 
 if argv[:2] == ["pr", "view"]:
     number = argv[2]
-    if argv[argv.index("--json") + 1] == "id":
+    field = argv[argv.index("--json") + 1]
+    if field == "id":
         print(f"PR_{number}")
+    elif field == "headRefOid":
+        print(state["head"])
     else:
         print(state["prs"].get(number, "OPEN"))
+    sys.exit(0)
+
+if argv[:2] == ["pr", "merge"]:
+    number = argv[2]
+    head = argv[argv.index("--match-head-commit") + 1]
+    state["log"].append(f"merge {number} {head}")
+    save()
+    if not state["merge"]:
+        fail("Pull request is not mergeable")
+    state["prs"][number] = "MERGED"
+    save()
     sys.exit(0)
 
 fail("fake gh: unexpected " + " ".join(argv))
@@ -121,7 +141,7 @@ failures = []
 cases = 0
 
 
-def run(workdir, args, exists=True, enforcement="active", queue=(), merge=True, polls="180", stray=None):
+def run(workdir, args, exists=True, enforcement="active", queue=(), merge=True, polls="180", stray=None, has_queue=True):
     state = {
         "exists": exists,
         "enforcement": enforcement,
@@ -131,6 +151,8 @@ def run(workdir, args, exists=True, enforcement="active", queue=(), merge=True, 
         "log": [],
         "reads": 0,
         "stray": stray,
+        "has_queue": has_queue,
+        "head": "abc123",
     }
     state_path = Path(workdir, "state.json")
     state_path.write_text(json.dumps(state))
@@ -226,6 +248,26 @@ def main():
             and st["queue"] == []
             and st["enforcement"] == "active",
             f"{out} {st['log']} {st['queue']}",
+        )
+
+        rc, out, st = run(workdir, ["fix", "160"], enforcement="active", has_queue=False)
+        check(
+            "without a merge queue, fix merges the pull request at its head, then enforces again",
+            rc == 0
+            and st["log"] == ["PUT enforcement=disabled", "merge 160 abc123", "PUT enforcement=active"]
+            and st["prs"] == {"160": "MERGED"}
+            and st["enforcement"] == "active"
+            and "merged through the fix" in out,
+            f"{out} {st['log']}",
+        )
+
+        rc, out, st = run(workdir, ["fix", "160"], enforcement="active", has_queue=False, merge=False)
+        check(
+            "without a merge queue, a refused merge enforces again",
+            rc != 0
+            and st["log"] == ["PUT enforcement=disabled", "merge 160 abc123", "PUT enforcement=active"]
+            and st["enforcement"] == "active",
+            f"{out} {st['log']}",
         )
 
         rc, out, st = run(workdir, ["status"], enforcement="active", queue=[7])
