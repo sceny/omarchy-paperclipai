@@ -79,6 +79,7 @@ dev/sandbox dev rig check                                # then: seed, restart-s
 dev/sandbox dev rig exec -- dev/loaded-code <plugin folder>  # after every shell restart: exit 0; 1 means restart the shell
 dev/sandbox dev shot NAME; dev/sandbox dev pull --out DIR  # screenshots out, as data
 dev/sandbox dev --session <id> stop; dev/sandbox verify-clean     # always
+dev/counting-review-check --pr <n>                       # a review that counts on a pull request (GITHUB_TOKEN)
 ```
 
 `dev/sandbox` is run from a `sceny/omarchy-devices` checkout. `dev sync` refuses
@@ -124,8 +125,15 @@ reviews never count. Every pull request and review here is posted under one
 GitHub login, so the login does not tell them apart: the first line of the
 pull request's body and of each review names who wrote it
 (`<!-- session:<name> -->`), and a review counts when its name differs from
-the pull request's. A review without that line does not count. Check before
-adding it to the queue:
+the pull request's. A review without that line does not count.
+
+The `counting-review` check enforces this rule. It is a required status check
+on `develop` (`dev/counting-review-check`, run by `.github/workflows/counting-review.yml`),
+so a merge that skips the queue is refused too. It runs on the pull request's
+events and, in the merge queue, on the queued pull request, and it passes only
+on a review that counts. The release run checks the same rule on the pull
+request that brought a commit to `main` before it syncs `develop`. To read the
+rule by hand before adding a pull request to the queue:
 
 ```sh
 gh api repos/sceny/omarchy-paperclipai/pulls/<n>/reviews --jq '.[]|[.submitted_at,.commit_id,(.body|split("\n")[0])]'

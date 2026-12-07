@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""The rule that a pull request goes into develop only on a review that counts.
+
+AGENTS.md (Checks) defines the review: posted on the head that merges, submitted
+after that head's last commit, by a session other than the pull request's. A
+session is the first line of a body or a review, `<!-- session:<name> -->`. Every
+pull request and review here is posted under one login, so the login does not
+tell them apart.
+
+  dev/counting-review-check --pr 123 [--repo owner/name]  read the pull request (GITHUB_TOKEN)
+  dev/counting-review-check --commit SHA                  every pull request into main that brought
+                                                          the commit there (the release run)
+  dev/counting-review-check                               inside Actions: the event's pull request;
+                                                          a merge group's, from its queue branch
+  dev/counting-review-check --fixture file.json           read {"pull_request", "reviews", "head_commit"}
+
+A failure names the review and why it does not count. Exit 0 when a review counts,
+1 when none does, 2 when it cannot read.
+"""
+
+import argparse
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime
+
+REPOSITORY = "sceny/omarchy-paperclipai"
+COUNTING_STATES = ("APPROVED", "COMMENTED")
+SESSION_LINE = re.compile(r"<!-- session:([A-Za-z0-9._-]+) -->")
+QUEUE_BRANCH = re.compile(r"/pr-(\d+)-[0-9a-f]+$")
+
+
+def session_of(text):
+    first = (text or "").split("\n", 1)[0].strip()
+    found = SESSION_LINE.fullmatch(first)
+    return found.group(1) if found else None
+
+
+def when(stamp):
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+
+
+def short(sha):
+    return (sha or "")[:7]
+
+
+def review_problem(review, head, own, head_committed):
+    if review.get("state") not in COUNTING_STATES:
+        return "is %s, which does not count" % review.get("state")
+    if review.get("commit_id") != head:
+        return "is on commit %s, not the head %s" % (short(review.get("commit_id")), short(head))
+    if when(review["submitted_at"]) <= when(head_committed):
+        return "was submitted before the head's last commit"
+    reviewer = session_of(review.get("body"))
+    if reviewer is None:
+        return "has no session line as its first line"
+    if reviewer == own:
+        return "is from the pull request's own session (%s)" % own
+    return None
+
+
+def judge(pull_request, reviews, head_committed):
+    """The review that counts, or None and the reason each review does not."""
+    own = session_of(pull_request.get("body"))
+    if own is None:
+        return None, ["the pull request has no session line as its first line"]
+    if not reviews:
+        return None, ["there is no review on the pull request"]
+    head = pull_request["head"]["sha"]
+    problems = []
+    for review in reviews:
+        problem = review_problem(review, head, own, head_committed)
+        if problem is None:
+            return review, []
+        problems.append("review %s %s" % (review.get("html_url") or review.get("id"), problem))
+    return None, problems
+
+
+def api(path, token):
+    """Every page of a GitHub API list, or the object itself."""
+    results, url = [], "https://api.github.com" + path
+    while url:
+        request = urllib.request.Request(url, headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": "Bearer " + token,
+            "X-GitHub-Api-Version": "2022-11-28",
+        })
+        with urllib.request.urlopen(request, timeout=30) as response:
+            data = json.load(response)
+            link = response.headers.get("Link", "")
+        if not isinstance(data, list):
+            return data
+        results += data
+        nxt = re.search(r'<([^>]+)>;\s*rel="next"', link)
+        url = nxt.group(1) if nxt else None
+    return results
+
+
+def read_pull_request(repo, number, token):
+    base = "/repos/%s" % repo
+    pr = api("%s/pulls/%d" % (base, number), token)
+    reviews = api("%s/pulls/%d/reviews?per_page=100" % (base, number), token)
+    head_commit = api("%s/commits/%s" % (base, pr["head"]["sha"]), token)
+    return pr, reviews, head_commit
+
+
+def head_committed(head_commit):
+    return head_commit["commit"]["committer"]["date"]
+
+
+def report(pull_request, reviews, head_commit):
+    review, problems = judge(pull_request, reviews, head_committed(head_commit))
+    url = pull_request.get("html_url", "")
+    if review is None:
+        for problem in problems:
+            print("FAIL counting-review %s: %s" % (url, problem))
+        return 1
+    print("counting-review %s: review %s by session %s counts on head %s"
+          % (url, review.get("html_url") or review.get("id"), session_of(review.get("body")),
+             short(pull_request["head"]["sha"])))
+    return 0
+
+
+def event_pull_request(event):
+    if event.get("pull_request"):
+        return event["pull_request"]["number"]
+    queue = QUEUE_BRANCH.search((event.get("merge_group") or {}).get("head_ref", ""))
+    return int(queue.group(1)) if queue else None
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="A review that counts on a pull request into develop.")
+    parser.add_argument("--pr", type=int)
+    parser.add_argument("--commit")
+    parser.add_argument("--repo", default=REPOSITORY)
+    parser.add_argument("--fixture")
+    args = parser.parse_args(argv)
+
+    if args.fixture:
+        with open(args.fixture) as handle:
+            data = json.load(handle)
+        return report(data["pull_request"], data["reviews"], data["head_commit"])
+
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if not token:
+        print("counting-review-check: give GITHUB_TOKEN", file=sys.stderr)
+        return 2
+    if args.commit:
+        return check_commit(args.repo, args.commit, token)
+    number = args.pr
+    if number is None and os.environ.get("GITHUB_EVENT_PATH"):
+        with open(os.environ["GITHUB_EVENT_PATH"]) as handle:
+            number = event_pull_request(json.load(handle))
+    if number is None:
+        print("counting-review-check: give --pr, --commit or --fixture", file=sys.stderr)
+        return 2
+    try:
+        pr, reviews, head = read_pull_request(args.repo, number, token)
+    except (urllib.error.URLError, KeyError, ValueError) as error:
+        print("counting-review-check: could not read pull request %d: %s" % (number, type(error).__name__),
+              file=sys.stderr)
+        return 2
+    return report(pr, reviews, head)
+
+
+def check_commit(repo, sha, token):
+    """Every pull request into main that merged the commit must carry a review that counts."""
+    try:
+        pulls = [p for p in api("/repos/%s/commits/%s/pulls?per_page=100" % (repo, sha), token)
+                 if p.get("merged_at") and p["base"]["ref"] == "main"]
+        if not pulls:
+            print("FAIL counting-review %s: no pull request into main brought this commit" % sha)
+            return 1
+        status = 0
+        for listed in pulls:
+            pr, reviews, head = read_pull_request(repo, listed["number"], token)
+            status = max(status, report(pr, reviews, head))
+        return status
+    except (urllib.error.URLError, KeyError, ValueError) as error:
+        print("counting-review-check: could not read the commit's pull requests: %s" % type(error).__name__,
+              file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

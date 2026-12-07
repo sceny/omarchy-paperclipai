@@ -1,0 +1,40 @@
+name: counting-review
+
+# A pull request goes into develop only on a review that counts (AGENTS.md,
+# Checks), checked by a script (dev/counting-review-check): posted on the head
+# that merges, submitted after its last commit, by a session other than the
+# pull request's. It is a required status check on develop, so a merge through
+# the queue, or one that skips it (gh pr merge), needs a green run on the head.
+# A review posted after a run starts its own run (pull_request_review). A merge
+# group run reads the pull request its queue branch names, when the merge is
+# asked for. A pull request into main has no such check: its review is checked
+# by the release run that publishes the commit (release.yml, publish).
+
+on:
+  pull_request:
+    branches: [develop]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  merge_group:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: counting-review-${{ github.event.pull_request.number || github.event.merge_group.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  counting-review:
+    if: github.event_name != 'pull_request_review' || github.event.pull_request.base.ref == 'develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: A review that counts on the head
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 dev/counting-review-check
