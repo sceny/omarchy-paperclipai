@@ -88,9 +88,10 @@ install() {
 }
 
 fix() {
-  local pr=$1 sha=$2 n=0 queued stray head
+  local pr=$1 sha=$2 n=0 queued stray head q
   [[ $pr =~ ^[0-9]+$ && $sha =~ ^[0-9a-f]{40}$ ]] || die "usage: dev/release-hold fix <pr> <sha>"
   [ "$(enforcement)" = active ] || die "$base is not on hold: nothing to fix through"
+  q=$(has_queue) || die "could not read the merge queue of $base"
   queued=$(queue)
   stray=$(others "$pr" <<< "$queued")
   [ -z "$stray" ] || die "the merge queue holds other pull requests: $(awk '{printf "#%s ", $1}' <<< "$stray")"
@@ -98,7 +99,7 @@ fix() {
   [ "$head" = "$sha" ] || die "#$pr is at $head, not the reviewed $sha: $base is still on hold"
   trap 'set_enforcement active' EXIT
   set_enforcement disabled
-  if [ "$(has_queue)" = true ]; then
+  if [ "$q" = true ]; then
     gh api graphql -f query='mutation($id: ID!, $sha: GitObjectID!) {
       enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $sha}) { mergeQueueEntry { state } } }' \
       -f id="$(gh pr view "$pr" -R "$repo" --json id -q .id)" -f sha="$sha" >/dev/null

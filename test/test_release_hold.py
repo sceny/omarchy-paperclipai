@@ -70,6 +70,8 @@ if argv[:2] == ["api", "graphql"]:
         save()
         print('{"data": {}}')
     elif "__typename" in f["query"]:
+        if state["probe_fails"]:
+            fail("GraphQL: API rate limit exceeded")
         merge_queue = {"__typename": "MergeQueue"} if state["has_queue"] else None
         emit(json.dumps({"data": {"repository": {"mergeQueue": merge_queue}}}))
     else:
@@ -143,7 +145,7 @@ failures = []
 cases = 0
 
 
-def run(workdir, args, exists=True, enforcement="active", queue=(), merge=True, polls="180", stray=None, has_queue=True):
+def run(workdir, args, exists=True, enforcement="active", queue=(), merge=True, polls="180", stray=None, has_queue=True, probe_fails=False):
     state = {
         "exists": exists,
         "enforcement": enforcement,
@@ -154,6 +156,7 @@ def run(workdir, args, exists=True, enforcement="active", queue=(), merge=True, 
         "reads": 0,
         "stray": stray,
         "has_queue": has_queue,
+        "probe_fails": probe_fails,
         "head": SHA,
     }
     state_path = Path(workdir, "state.json")
@@ -271,6 +274,17 @@ def main():
             and st["queue"] == []
             and st["enforcement"] == "active",
             f"{out} {st['log']} {st['queue']}",
+        )
+
+        rc, out, st = run(workdir, ["fix", "160", SHA], enforcement="active", probe_fails=True)
+        check(
+            "fix stops with the lock still active when the merge queue cannot be read, merging nothing",
+            rc != 0
+            and "could not read the merge queue" in out
+            and st["log"] == []
+            and st["prs"] == {}
+            and st["enforcement"] == "active",
+            f"{out} {st['log']}",
         )
 
         rc, out, st = run(workdir, ["fix", "160", SHA], enforcement="active", has_queue=False)
