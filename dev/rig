@@ -15,11 +15,14 @@
 #   dev/rig upgrade                      the checkout as the package's next commit, then the user's
 #                                        `omarchy plugin update`; restart the shell after
 #   dev/rig restart-shell                restart only the nested shell (after a .js change)
+#   dev/rig service-mode                 stop the rig's own instance, so the plugin's
+#                                        `omarchy-paperclip-service install` runs it as
+#                                        paperclipai.service under the rig's user manager
 #   dev/rig ps [--json]                  every live rig: owner, age, time left
 #   dev/rig reap [--dry-run]             end every rig whose owner is gone or whose TTL is up
 #   dev/rig adopt [--owner PID|none] [--ttl SECONDS]
 #                                        give a running rig a new owner and a fresh TTL
-#   dev/rig logs [shell|compositor|instance|keeper|stubs]
+#   dev/rig logs [shell|compositor|instance|keeper|stubs|units]
 #   dev/rig exec -- <command...>         run a command inside the rig sandbox
 #   dev/rig verify-clean                 prove no rig has left anything behind
 #   dev/rig probe -- <command...>        one-off probe in a private runtime dir, cores off
@@ -64,7 +67,10 @@ RIG_PLUGIN_SRC_ABS=$(cd -- "$RIG_DIR/$RIG_PLUGIN_SRC" && pwd) ||
     echo "dev/rig: RIG_PLUGIN_SRC ($RIG_PLUGIN_SRC) does not resolve" >&2
     exit 1
   }
-RIG_DEFAULT_INSTANCE_ID=rig
+# `default`, as a user's: the plugin's service path drives paperclipai.service,
+# which is the CLI's unit for the default instance only. The rig's HOME, data
+# directory and ports keep it apart from the owner's.
+RIG_DEFAULT_INSTANCE_ID=default
 
 # shellcheck source=rig.d/lib.sh
 source "$RIG_DIR/rig.d/lib.sh"
@@ -652,8 +658,34 @@ cmd_logs() {
   instance) tail -n "${2:-80}" "$RIG_LOGS/instance.log" ;;
   keeper) tail -n "${2:-80}" "$RIG_LOGS/keeper.log" ;;
   stubs) cat "$RIG_LOGS/stub-calls.log" ;;
+  units) tail -n "${2:-80}" "$RIG_LOGS"/units/*.log ;;
   *) rig_die "logs: unknown target $1" ;;
   esac
+}
+
+# ------------------------------------------------------------ service-mode ----
+
+cmd_service_mode() {
+  # The instance the rig started is a foreground `paperclipai run`, which no
+  # service manager owns. The plugin's service rows need the instance to be
+  # paperclipai.service instead, so this stops the rig's run and leaves the
+  # port and the data directory to the unit the plugin installs. `rig check`
+  # expects the rig's own instance: use a rig of its own for this.
+  rig_select || rig_die "no rig for this owner"
+  ((RIG_NEEDS_PAPERCLIP)) || rig_die "service-mode: this plugin's rig has no Paperclip instance"
+  rig_export_env
+  rig_guard_sandbox
+  rig_guard_no_host_systemd
+  rig_pc_stop
+  rig_ok "the rig's own instance is down; systemctl is the rig's user manager"
+  cat >&2 <<INFO
+
+  Next:
+    dev/rig exec -- bin/omarchy-paperclip-service install     the plugin installs and starts paperclipai.service
+    dev/rig exec -- systemctl --user status paperclipai.service
+    dev/rig logs units                                         the unit's output
+
+INFO
 }
 
 # -------------------------------------------------------------------- exec ----
@@ -697,6 +729,7 @@ check) cmd_check "$@" ;;
 status) cmd_status "$@" ;;
 screenshot) cmd_screenshot "$@" ;;
 restart-shell) cmd_restart_shell "$@" ;;
+service-mode) cmd_service_mode "$@" ;;
 seed) cmd_seed "$@" ;;
 install) cmd_install "$@" ;;
 upgrade) cmd_upgrade "$@" ;;
