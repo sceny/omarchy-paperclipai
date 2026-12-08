@@ -7,7 +7,7 @@ SCRIPT=$HERE/../dev/follow-develop
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
-export FOLLOW_PLUGINS_DIR=$T/plugins FOLLOW_STATE_DIR=$T/state
+export FOLLOW_PLUGINS_DIR=$T/plugins FOLLOW_STATE_DIR=$T/state FOLLOW_TOKEN_FILE=$T/no-token
 export FOLLOW_PLUGINS="p.one p.two p.three p.link p.plain p.four:master"
 export FOLLOW_PING_CMD="true" FOLLOW_PING_RETRY_SEC=0
 export FOLLOW_RESTART_CMD="$T/restart"
@@ -190,6 +190,72 @@ check "a 23 hour spell files nothing" '[[ $(reports_of) == 0 && $(spell_since) =
 git -C "$P" checkout -q -- f
 at 24
 check "a 23 hour spell ends clean without a report" '[[ $(reports_of) == 0 && ! -e $STATE/skip-spells/p.spell ]]'
+
+# The gate: a gated plugin with a read token judges each new develop commit with
+# the checkout's checker; the token reaches it by environment only.
+git init -q --bare -b main "$T/p.gate.git"
+git clone -q "$T/p.gate.git" "$T/work/p.gate" 2>/dev/null
+( cd "$T/work/p.gate" && git switch -q -c main && touch ok && git add ok && git commit -qm init \
+  && git push -q origin main && git switch -q -c develop && git push -q origin develop )
+git clone -q -b develop "$T/p.gate.git" "$FOLLOW_PLUGINS_DIR/p.gate"
+G=$FOLLOW_PLUGINS_DIR/p.gate
+cat >"$T/check" <<EOF
+#!/bin/bash
+printf '%s\n' "\$*" >>"$T/checked"
+[[ -z "\${GITHUB_TOKEN:-}" ]] || echo token-seen >>"$T/checked"
+[[ ! -e "$T/check-fail" ]] || { echo "no counting review" >&2; exit 1; }
+EOF
+chmod +x "$T/check"
+gate() { FOLLOW_PLUGINS=p.gate FOLLOW_GATED=p.gate FOLLOW_CHECK_CMD="$T/check" FOLLOW_TOKEN_FILE="$T/token" run; }
+: >"$T/checked"; touch "$T/check-fail"
+push_change p.gate g1
+FOLLOW_PLUGINS=p.gate FOLLOW_GATED=p.gate FOLLOW_CHECK_CMD="$T/check" FOLLOW_TOKEN_FILE="$T/no-token" run
+check "no token file: not judged, taken as before" '[[ ! -s $T/checked && $(git -C $G rev-parse HEAD) == $(git -C $T/p.gate.git rev-parse develop) ]]'
+
+printf 'tok-secret\n' >"$T/token"
+push_change p.gate g2
+before=$(git -C $G rev-parse HEAD)
+gate
+check "a commit with no counting review is not taken and is skipped with the reason" \
+  '[[ $(git -C $G rev-parse HEAD) == $before && $(cat $T/rc) == 0 ]] && jq -e "select(.plugin==\"p.gate\" and .result==\"skipped\" and (.detail|test(\"no counting review\")))" $FOLLOW_STATE_DIR/follow-develop.jsonl >/dev/null'
+check "the token reaches the checker by environment only" \
+  'grep -q token-seen $T/checked && ! grep -q tok-secret $T/checked $T/out $FOLLOW_STATE_DIR/follow-develop.jsonl'
+
+rm -f "$T/check-fail"; : >"$T/checked"
+gate
+check "every new commit judged against develop, then taken" \
+  'grep -q -- "--commit $(git -C $T/p.gate.git rev-parse develop) --base develop" $T/checked && [[ $(git -C $G rev-parse HEAD) == $(git -C $T/p.gate.git rev-parse develop) ]]'
+
+( cd "$T/work/p.gate" && git switch -q main && echo m >m && git add m && git commit -qm "on main" && git push -q origin main \
+  && git switch -q develop && git merge -q --no-edit main && git push -q origin develop )
+on_main=$(git -C "$T/p.gate.git" rev-parse main); merged=$(git -C "$T/p.gate.git" rev-parse develop)
+: >"$T/checked"
+gate
+check "a commit already on main is not judged; a merge of main that adds nothing is not either" \
+  '! grep -q "$on_main" $T/checked && ! grep -q "$merged" $T/checked && [[ $(git -C $G rev-parse HEAD) == $merged ]]'
+
+# A release: dev/develop-sync's commit brings develop level with main. It is taken
+# without a check of its own; a merge whose tree differs from its parents' merge
+# is judged, and a failed judgement keeps it out.
+W=$T/work/p.gate
+( cd "$W" && git switch -q main && echo r >r && git add r && git commit -qm "release" && git push -q origin main \
+  && git switch -q develop && echo d >d && git add d && git commit -qm "develop only" && git push -q origin develop )
+dev_only=$(git -C "$W" rev-parse develop)
+release=$(git -C "$W" commit-tree "$(git -C "$W" merge-tree --write-tree develop origin/main | head -1)" \
+  -p develop -p origin/main -m "Release: develop brought level with main")
+git -C "$W" push -q origin "$release:refs/heads/develop"
+: >"$T/checked"
+gate
+check "a release merge is taken unjudged; the develop commit before it is judged" \
+  '[[ $(git -C $G rev-parse HEAD) == $release ]] && grep -q "$dev_only" $T/checked && ! grep -q "$release" $T/checked'
+
+bad=$(git -C "$W" commit-tree "$(git -C "$W" rev-parse "$dev_only^{tree}")" -p "$release" -p origin/main -m "Release: with a change")
+git -C "$W" push -q origin "$bad:refs/heads/develop"
+touch "$T/check-fail"; : >"$T/checked"
+gate
+check "a merge that changes its parents' tree is judged, and not taken" \
+  '[[ $(git -C $G rev-parse HEAD) == $release && $(cat $T/rc) == 0 ]] && grep -q "$bad" $T/checked && jq -e "select(.plugin==\"p.gate\" and .result==\"skipped\" and (.detail|test(\"no counting review\")))" $FOLLOW_STATE_DIR/follow-develop.jsonl >/dev/null'
+rm -f "$T/check-fail"
 
 echo "failures: $fails"
 exit $((fails > 0))

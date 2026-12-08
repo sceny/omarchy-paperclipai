@@ -32,6 +32,11 @@
 # symlink or a non-git copy are left alone and logged. Never leave an install
 # on a feature branch for a live check; use dev/rig.
 #
+# A plugin in FOLLOW_GATED (sceny.devices) takes a new develop commit only when
+# its dev/counting-review-check passes on that commit, run from the checkout in
+# use, before the fast-forward. The check reads GitHub with the token in
+# FOLLOW_TOKEN_FILE. Without that file the pass takes the commits as before.
+#
 # A folder skipped for more than a day without a break is reported once per
 # spell, as a Paperclip task for the plugin line (through the writer in
 # omarchy-paperclipai). The target is the owner's skip-report.json in the state dir.
@@ -42,6 +47,9 @@ set -uo pipefail
 
 FOLLOW_PLUGINS=${FOLLOW_PLUGINS:-"sceny.devices sceny.paperclipai jca.gha-runners:master"}
 FOLLOW_BRANCH=${FOLLOW_BRANCH:-develop}
+FOLLOW_GATED=${FOLLOW_GATED:-"sceny.devices"}
+FOLLOW_TOKEN_FILE=${FOLLOW_TOKEN_FILE:-$HOME/.config/sceny/github-read-token}
+FOLLOW_CHECK_CMD=${FOLLOW_CHECK_CMD:-}
 PLUGINS_DIR=${FOLLOW_PLUGINS_DIR:-$HOME/.config/omarchy/plugins}
 STATE_DIR=${FOLLOW_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/sceny-plugins}
 LOG=$STATE_DIR/follow-develop.jsonl
@@ -104,8 +112,38 @@ report_skip() {
   return 1
 }
 
+level_merge() {
+  # A merge of main into develop whose tree is what merging its parents gives adds
+  # nothing their own judgement does not cover: dev/develop-sync's release commit.
+  local dir=$1 sha=$2 p1 p2 extra merged tree
+  read -r _ p1 p2 extra < <(git -C "$dir" rev-list --parents -n1 "$sha") || return 1
+  [[ -n $p2 && -z $extra ]] || return 1
+  git -C "$dir" merge-base --is-ancestor "$p1" origin/main ||
+    git -C "$dir" merge-base --is-ancestor "$p2" origin/main || return 1
+  merged=$(git -C "$dir" merge-tree --write-tree "$p1" "$p2" 2>/dev/null) || return 1
+  tree=$(git -C "$dir" rev-parse "$sha^{tree}") || return 1
+  [[ ${merged%%$'\n'*} == "$tree" ]]
+}
+
+judge_new_commits() {
+  # Every commit new on develop is judged by the checker of the checkout in use
+  # (the copy already trusted), with the read token, which only the environment
+  # carries. A commit already on main went through a release and is not judged.
+  local dir=$1 old=$2 new=$3 check sha out
+  check=${FOLLOW_CHECK_CMD:-$dir/dev/counting-review-check}
+  git -C "$dir" fetch --quiet origin main || { echo "could not fetch origin/main to judge the new commits"; return 1; }
+  for sha in $(git -C "$dir" rev-list --reverse "$old..$new"); do
+    git -C "$dir" merge-base --is-ancestor "$sha" origin/main && continue
+    level_merge "$dir" "$sha" && continue
+    if ! out=$(GITHUB_TOKEN=$(<"$FOLLOW_TOKEN_FILE") "$check" --commit "$sha" --base "$FOLLOW_BRANCH" 2>&1); then
+      echo "commit ${sha:0:7} is not counted-reviewed: ${out##*$'\n'}"
+      return 1
+    fi
+  done
+}
+
 follow_one() {
-  local id=${1%%:*} follow=$FOLLOW_BRANCH dir branch old new
+  local id=${1%%:*} follow=$FOLLOW_BRANCH dir branch old new reason
   [[ $1 == *:* ]] && follow=${1#*:}
   dir=$PLUGINS_DIR/$id
   if [[ -L $dir ]]; then log "$id" skipped "symlink to a working copy; left alone"; return 0; fi
@@ -140,7 +178,13 @@ follow_one() {
     log "$id" ahead "ahead of origin/$follow; nothing to take" "$old" "$new"
     return 0
   fi
-  if ! git -C "$dir" merge --ff-only --quiet FETCH_HEAD >/dev/null 2>&1; then
+  if [[ " $FOLLOW_GATED " == *" $id "* && -f $FOLLOW_TOKEN_FILE ]]; then
+    if ! reason=$(judge_new_commits "$dir" "$old" "$new"); then
+      log "$id" skipped "$reason"
+      return 0
+    fi
+  fi
+  if ! git -C "$dir" merge --ff-only --quiet "$new" >/dev/null 2>&1; then
     log "$id" failed "cannot fast-forward to origin/$follow" "$old" "$new"
     return 1
   fi

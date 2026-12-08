@@ -8,8 +8,8 @@ pull request and review here is posted under one login, so the login does not
 tell them apart.
 
   dev/counting-review-check --pr 123 [--repo owner/name]  read the pull request (GITHUB_TOKEN)
-  dev/counting-review-check --commit SHA                  every pull request into main that brought
-                                                          the commit there (the release run)
+  dev/counting-review-check --commit SHA [--base BRANCH]  every pull request into BRANCH (main by default)
+                                                          that brought the commit there (the release run)
   dev/counting-review-check                               inside Actions: the event's pull request;
                                                           a merge group's, from its queue branch
   dev/counting-review-check --fixture file.json           read {"pull_request", "reviews", "head_commit"}
@@ -148,6 +148,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="A review that counts on a pull request into develop.")
     parser.add_argument("--pr", type=int)
     parser.add_argument("--commit")
+    parser.add_argument("--base", default="main")
     parser.add_argument("--repo", default=REPOSITORY)
     parser.add_argument("--fixture")
     args = parser.parse_args(argv)
@@ -162,7 +163,7 @@ def main(argv=None):
         print("counting-review-check: give GITHUB_TOKEN", file=sys.stderr)
         return 2
     if args.commit:
-        return check_commit(args.repo, args.commit, token)
+        return check_commit(args.repo, args.commit, args.base, token)
     number = args.pr
     if number is None and os.environ.get("GITHUB_EVENT_PATH"):
         with open(os.environ["GITHUB_EVENT_PATH"]) as handle:
@@ -179,13 +180,13 @@ def main(argv=None):
     return report(pr, reviews, head)
 
 
-def check_commit(repo, sha, token):
-    """Every pull request into main that merged the commit must carry a review that counts."""
+def check_commit(repo, sha, base, token):
+    """Every pull request into base that merged the commit must carry a review that counts."""
     try:
         pulls = [p for p in api("/repos/%s/commits/%s/pulls?per_page=100" % (repo, sha), token)
-                 if p.get("merged_at") and p["base"]["ref"] == "main"]
+                 if p.get("merged_at") and p["base"]["ref"] == base]
         if not pulls:
-            print("FAIL counting-review %s: no pull request into main brought this commit" % sha)
+            print("FAIL counting-review %s: no pull request into %s brought this commit" % (sha, base))
             return 1
         status = 0
         for listed in pulls:
