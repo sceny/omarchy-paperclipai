@@ -32,6 +32,12 @@
 # symlink or a non-git copy are left alone and logged. Never leave an install
 # on a feature branch for a live check; use dev/rig.
 #
+# A plugin in FOLLOW_COUNTING_REVIEW takes an update only when every new commit
+# on its develop has a counting review. The checker is the installed copy's, from
+# before the update, so an incoming commit never judges itself. Its GitHub token
+# is the unit's LoadCredential, read from $CREDENTIALS_DIRECTORY and never put on
+# argv or in the log.
+#
 # A folder skipped for more than a day without a break is reported once per
 # spell, as a Paperclip task for the plugin line (through the writer in
 # omarchy-paperclipai). The target is the owner's skip-report.json in the state dir.
@@ -42,6 +48,8 @@ set -uo pipefail
 
 FOLLOW_PLUGINS=${FOLLOW_PLUGINS:-"sceny.devices sceny.paperclipai jca.gha-runners:master"}
 FOLLOW_BRANCH=${FOLLOW_BRANCH:-develop}
+FOLLOW_COUNTING_REVIEW=${FOLLOW_COUNTING_REVIEW:-"sceny.devices"}
+TOKEN_FILE=${FOLLOW_TOKEN_FILE:-$HOME/.config/sceny/github-read-token}
 PLUGINS_DIR=${FOLLOW_PLUGINS_DIR:-$HOME/.config/omarchy/plugins}
 STATE_DIR=${FOLLOW_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/sceny-plugins}
 LOG=$STATE_DIR/follow-develop.jsonl
@@ -104,8 +112,43 @@ report_skip() {
   return 1
 }
 
+review_check() {
+  # review_check <checker> <commit> <base> <token-file>; the token never reaches argv.
+  GITHUB_TOKEN=$(<"$4") "$1" --commit "$2" --base "$3" >/dev/null 2>&1
+}
+
+commit_is_reviewed() {
+  # A commit merged into develop is reviewed against develop. A commit that came
+  # to develop by develop-sync's merge of main is reviewed as main's side of it;
+  # a commit already on main is reviewed against main.
+  local dir=$1 checker=$2 token=$3 c=$4 side
+  review_check "$checker" "$c" develop "$token" && return 0
+  if git -C "$dir" merge-base --is-ancestor "$c" origin/main 2>/dev/null; then
+    review_check "$checker" "$c" main "$token" && return 0
+  fi
+  side=$(git -C "$dir" rev-parse --verify --quiet "$c^2") || return 1
+  git -C "$dir" merge-base --is-ancestor "$side" origin/main 2>/dev/null &&
+    review_check "$checker" "$side" main "$token"
+}
+
+counting_review_gate() {
+  # counting_review_gate <dir> <old> <new>: prints why and returns 1 when a commit is held.
+  local dir=$1 old=$2 new=$3 checker token c
+  checker=$dir/dev/counting-review-check
+  token=$TOKEN_FILE
+  [[ -n ${CREDENTIALS_DIRECTORY:-} ]] && token=$CREDENTIALS_DIRECTORY/github-read-token
+  [[ -x $checker ]] || { echo "no counting-review checker in the installed copy"; return 1; }
+  [[ -s $token ]] || { echo "no GitHub read token for the counting-review check"; return 1; }
+  git -C "$dir" fetch --quiet origin +refs/heads/main:refs/remotes/origin/main ||
+    { echo "fetch of origin/main failed for the counting-review check"; return 1; }
+  while read -r c; do
+    commit_is_reviewed "$dir" "$checker" "$token" "$c" ||
+      { echo "commit ${c:0:7} held: no counting review"; return 1; }
+  done < <(git -C "$dir" rev-list --first-parent --reverse "$old..$new")
+}
+
 follow_one() {
-  local id=${1%%:*} follow=$FOLLOW_BRANCH dir branch old new
+  local id=${1%%:*} follow=$FOLLOW_BRANCH dir branch old new reason
   [[ $1 == *:* ]] && follow=${1#*:}
   dir=$PLUGINS_DIR/$id
   if [[ -L $dir ]]; then log "$id" skipped "symlink to a working copy; left alone"; return 0; fi
@@ -140,7 +183,13 @@ follow_one() {
     log "$id" ahead "ahead of origin/$follow; nothing to take" "$old" "$new"
     return 0
   fi
-  if ! git -C "$dir" merge --ff-only --quiet FETCH_HEAD >/dev/null 2>&1; then
+  if [[ $follow == "$FOLLOW_BRANCH" && " $FOLLOW_COUNTING_REVIEW " == *" $id "* ]]; then
+    if ! reason=$(counting_review_gate "$dir" "$old" "$new"); then
+      log "$id" skipped "$reason" "$old" "$new"
+      return 0
+    fi
+  fi
+  if ! git -C "$dir" merge --ff-only --quiet "$new" >/dev/null 2>&1; then
     log "$id" failed "cannot fast-forward to origin/$follow" "$old" "$new"
     return 1
   fi
@@ -243,6 +292,11 @@ Unit=$UNIT.service
 [Install]
 WantedBy=timers.target
 EOF
+  mkdir -p "$UNIT_DIR/$UNIT.service.d"
+  cat >"$UNIT_DIR/$UNIT.service.d/counting-review-token.conf" <<EOF
+[Service]
+LoadCredential=github-read-token:$TOKEN_FILE
+EOF
   systemctl --user daemon-reload
   systemctl --user enable --now "$UNIT.timer"
 }
@@ -250,6 +304,8 @@ EOF
 uninstall_units() {
   systemctl --user disable --now "$UNIT.timer" 2>/dev/null || true
   rm -f "$UNIT_DIR/$UNIT.timer" "$UNIT_DIR/$UNIT.service" "$INSTALL_DIR/follow-develop"
+  rm -f "$UNIT_DIR/$UNIT.service.d/counting-review-token.conf"
+  rmdir "$UNIT_DIR/$UNIT.service.d" 2>/dev/null || true
   rm -f "$PENDING"
   rmdir "$INSTALL_DIR" 2>/dev/null || true
   systemctl --user daemon-reload

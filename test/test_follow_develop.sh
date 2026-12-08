@@ -191,5 +191,80 @@ git -C "$P" checkout -q -- f
 at 24
 check "a 23 hour spell ends clean without a report" '[[ $(reports_of) == 0 && ! -e $STATE/skip-spells/p.spell ]]'
 
+# Counting-review gate. The stub checker passes a commit listed in $REVIEWED
+# against its base; it needs a token in the environment, as the real one does.
+GATE=p.gate
+G=$FOLLOW_PLUGINS_DIR/$GATE
+export REVIEWED=$T/reviewed TOKEN=$T/token FOLLOW_TOKEN_FILE=$T/token
+: >"$REVIEWED"; printf 't-token\n' >"$TOKEN"
+cat >"$T/stub" <<'EOF'
+#!/bin/bash
+while (($#)); do
+  case $1 in
+    --commit) c=$2 ;;
+    --base) b=$2 ;;
+  esac
+  shift
+done
+[[ -n ${GITHUB_TOKEN:-} ]] || exit 2
+grep -qxF "$c $b" "$REVIEWED"
+EOF
+git init -q --bare -b main "$T/$GATE.git"
+git clone -q "$T/$GATE.git" "$T/work/$GATE" 2>/dev/null
+( cd "$T/work/$GATE" && git switch -q -c main && mkdir dev && cp "$T/stub" dev/counting-review-check \
+  && chmod +x dev/counting-review-check && touch ok && git add ok dev && git commit -qm init \
+  && git push -q origin main && git switch -q -c develop && git push -q origin develop )
+git clone -q -b develop "$T/$GATE.git" "$G"
+gate_run() { FOLLOW_PLUGINS=$GATE FOLLOW_COUNTING_REVIEW=$GATE run; }
+approve() { printf '%s %s\n' "$(git -C "$T/work/$GATE" rev-parse "$1")" "$2" >>"$REVIEWED"; }
+
+rm -f "$T/restarted"
+before=$(git -C "$G" rev-parse HEAD)
+push_change $GATE g1
+gate_run
+check "unreviewed commit is held: rc 0, HEAD unmoved, no restart" \
+  '[[ $(cat $T/rc) == 0 && $(git -C $G rev-parse HEAD) == $before && ! -e $T/restarted ]] && grep -q "held: no counting review" $T/out'
+approve develop develop
+gate_run
+check "reviewed commit merges and restarts once" '[[ $(git -C $G rev-parse HEAD) == $(git -C $T/$GATE.git rev-parse develop) && -e $T/restarted ]]'
+rm -f "$T/restarted"
+
+before=$(git -C "$G" rev-parse HEAD)
+( cd "$T/work/$GATE" && git switch -q main && echo m >m && git add m && git commit -qm m1 && git push -q origin main \
+  && git switch -q develop && git merge -q --no-ff -m "merge main" main && git push -q origin develop )
+gate_run
+check "develop-sync merge held until its main side is reviewed" '[[ $(git -C $G rev-parse HEAD) == $before ]] && grep -q held $T/out'
+approve main main
+gate_run
+check "develop-sync merge passes through its reviewed main side" '[[ $(git -C $G rev-parse HEAD) == $(git -C $T/$GATE.git rev-parse develop) ]]'
+rm -f "$T/restarted"
+
+push_change $GATE g3
+approve develop develop
+before=$(git -C "$G" rev-parse HEAD)
+rm -f "$TOKEN"
+gate_run
+check "no read token: held, nothing merged" '[[ $(git -C $G rev-parse HEAD) == $before ]] && grep -q "no GitHub read token" $T/out'
+printf 't-token\n' >"$TOKEN"
+gate_run
+check "token back: the reviewed commit merges" '[[ $(git -C $G rev-parse HEAD) == $(git -C $T/$GATE.git rev-parse develop) ]]'
+rm -f "$T/restarted"
+
+before=$(git -C "$G" rev-parse HEAD)
+( cd "$T/work/$GATE" && git switch -q develop && printf '#!/bin/bash\nexit 0\n' >dev/counting-review-check \
+  && git add dev && git commit -qm "weaken the checker" && git push -q origin develop )
+gate_run
+check "a commit that weakens the checker is judged by the installed one: held" '[[ $(git -C $G rev-parse HEAD) == $before ]] && grep -q held $T/out'
+approve develop develop
+gate_run
+check "once reviewed by that checker, it merges" '[[ $(git -C $G rev-parse HEAD) == $(git -C $T/$GATE.git rev-parse develop) ]]'
+
+mkdir -p "$T/bin"; printf '#!/bin/bash\nexit 0\n' >"$T/bin/systemctl"; chmod +x "$T/bin/systemctl"
+DROPIN=$T/units/sceny-plugins-follow-develop.service.d/counting-review-token.conf
+PATH=$T/bin:$PATH FOLLOW_UNIT_DIR=$T/units FOLLOW_INSTALL_DIR=$T/inst FOLLOW_TOKEN_FILE=/srv/token bash "$SCRIPT" install >/dev/null 2>&1
+check "install writes the drop-in that loads the owner's token" 'grep -qxF "[Service]" $DROPIN && grep -qxF "LoadCredential=github-read-token:/srv/token" $DROPIN'
+PATH=$T/bin:$PATH FOLLOW_UNIT_DIR=$T/units FOLLOW_INSTALL_DIR=$T/inst bash "$SCRIPT" uninstall >/dev/null 2>&1
+check "uninstall removes the drop-in and its folder" '[[ ! -e $T/units/sceny-plugins-follow-develop.service.d ]]'
+
 echo "failures: $fails"
 exit $((fails > 0))
