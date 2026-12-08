@@ -115,13 +115,19 @@ failed run cancels the rest:
 
 ```sh
 head="$(gh pr view <n> --json headRefOid --jq .headRefOid)"
-for workflow in counting-review.yml public-text.yml; do
-  run="$(gh run list -R sceny/omarchy-paperclipai --workflow "$workflow" --commit "$head" --event pull_request --status failure --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+for check in counting-review public-text; do
+  run="$(gh run list -R sceny/omarchy-paperclipai --commit "$head" --event pull_request --status failure --limit 100 --json databaseId,name --jq "[.[] | select(.name == \"$check\")][0].databaseId // empty")"
   [ -z "$run" ] && continue
-  gh run rerun "$run" -R sceny/omarchy-paperclipai
-  timeout 600 gh run watch "$run" -R sceny/omarchy-paperclipai >/dev/null
+  attempt="$(gh api "repos/sceny/omarchy-paperclipai/actions/runs/$run" --jq .run_attempt)"
+  gh api -X POST "repos/sceny/omarchy-paperclipai/actions/runs/$run/rerun"
+  timeout 600 bash -c 'until gh api "repos/sceny/omarchy-paperclipai/actions/runs/$1" --jq "select(.run_attempt > $2 and .status == \"completed\") | .run_attempt" | grep -q .; do sleep 10; done' _ "$run" "$attempt"
 done
 ```
+
+The loop selects by the run's name, not by `--workflow`: the `counting-review` run that
+the ruleset makes on a `pull_request` has no workflow name in the list, so a filter by
+workflow file never finds it. It reruns and waits through the runs API, because
+`gh run rerun` and `gh run watch` look up that run's workflow and fail with HTTP 404 on it.
 
 Then merge by adding the pull request to the queue:
 
