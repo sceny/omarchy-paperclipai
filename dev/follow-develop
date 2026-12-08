@@ -35,7 +35,8 @@
 # A plugin in FOLLOW_GATED (sceny.devices) takes a new develop commit only when
 # its dev/counting-review-check passes on that commit, run from the checkout in
 # use, before the fast-forward. The check reads GitHub with the token in
-# FOLLOW_TOKEN_FILE. Without that file the pass takes the commits as before.
+# FOLLOW_TOKEN_FILE. Without a readable token file the new commits wait: the pass
+# logs a skip, and the skip report carries the wait to the plugin line.
 #
 # A folder skipped for more than a day without a break is reported once per
 # spell, as a Paperclip task for the plugin line (through the writer in
@@ -178,7 +179,11 @@ follow_one() {
     log "$id" ahead "ahead of origin/$follow; nothing to take" "$old" "$new"
     return 0
   fi
-  if [[ " $FOLLOW_GATED " == *" $id "* && -f $FOLLOW_TOKEN_FILE ]]; then
+  if [[ " $FOLLOW_GATED " == *" $id "* ]]; then
+    if [[ ! -f $FOLLOW_TOKEN_FILE || ! -r $FOLLOW_TOKEN_FILE ]]; then
+      log "$id" skipped "no read token; gated updates wait"
+      return 0
+    fi
     if ! reason=$(judge_new_commits "$dir" "$old" "$new"); then
       log "$id" skipped "$reason"
       return 0

@@ -209,8 +209,10 @@ chmod +x "$T/check"
 gate() { FOLLOW_PLUGINS=p.gate FOLLOW_GATED=p.gate FOLLOW_CHECK_CMD="$T/check" FOLLOW_TOKEN_FILE="$T/token" run; }
 : >"$T/checked"; touch "$T/check-fail"
 push_change p.gate g1
+before=$(git -C $G rev-parse HEAD)
 FOLLOW_PLUGINS=p.gate FOLLOW_GATED=p.gate FOLLOW_CHECK_CMD="$T/check" FOLLOW_TOKEN_FILE="$T/no-token" run
-check "no token file: not judged, taken as before" '[[ ! -s $T/checked && $(git -C $G rev-parse HEAD) == $(git -C $T/p.gate.git rev-parse develop) ]]'
+check "no token file: skipped and logged, checkout unchanged" \
+  '[[ ! -s $T/checked && $(git -C $G rev-parse HEAD) == $before && $(cat $T/rc) == 0 ]] && jq -e "select(.plugin==\"p.gate\" and .result==\"skipped\" and (.detail|test(\"no read token\")))" $FOLLOW_STATE_DIR/follow-develop.jsonl >/dev/null'
 
 printf 'tok-secret\n' >"$T/token"
 push_change p.gate g2
