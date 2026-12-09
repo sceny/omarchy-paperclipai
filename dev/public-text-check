@@ -35,6 +35,7 @@ open pull requests, so a change made in both lands one pull request at a time.
 
 import argparse
 import base64
+import bisect
 import concurrent.futures
 import fnmatch
 import glob
@@ -104,18 +105,24 @@ SENTENCE_BREAK = re.compile(r"(?<=[.!?;:])\s+|\s[\u2014\u2013-]\s")
 
 
 NEAR_WORDS = 4
+NEAR_CHARS = 400
 
 
-def near_of(line, start, end):
+def sentence_breaks(line):
+    """The line's sentence breaks as two sorted lists: where each starts, where each ends."""
+    spans = [m.span() for m in SENTENCE_BREAK.finditer(line)]
+    return [s for s, _ in spans], [e for _, e in spans]
+
+
+def near_of(line, start, end, breaks):
     """The span with the words around it: up to NEAR_WORDS words before and after,
-    never past the breaks (a full stop, ; : ! ? or a dash) of its sentence."""
-    lo, hi = 0, len(line)
-    for m in SENTENCE_BREAK.finditer(line):
-        if m.end() <= start:
-            lo = m.end()
-        elif m.start() >= end:
-            hi = m.start()
-            break
+    never past the breaks (a full stop, ; : ! ? or a dash) of its sentence nor
+    NEAR_CHARS characters away. `breaks` is sentence_breaks(line)."""
+    starts, ends = breaks
+    passed = bisect.bisect_right(ends, start)
+    lo = max(ends[passed - 1] if passed else 0, start - NEAR_CHARS)
+    ahead = bisect.bisect_left(starts, end)
+    hi = min(starts[ahead] if ahead < len(starts) else len(line), end + NEAR_CHARS)
     before = line[lo:start].split()[-NEAR_WORDS:]
     after = line[end:hi].split()[:NEAR_WORDS]
     return " ".join(before + [line[start:end]] + after)
@@ -131,6 +138,7 @@ def find_all(patterns, text, changed_files=(), quoting_files=(), read_comments=F
     rules and quote their words). `read_comments` reads the text of HTML comments."""
     found = []
     lines = [URL.sub(" ", line) for line in blank_fences(text, comments=not read_comments)]
+    breaks = [sentence_breaks(line) for line in lines]
     for pat in patterns:
         if changes_any(changed_files, pat.get("allowed_when_changed", [])):
             continue
@@ -138,13 +146,13 @@ def find_all(patterns, text, changed_files=(), quoting_files=(), read_comments=F
             continue
         regex = re.compile(pat["regex"], re.I)
         exceptions = {key: re.compile(pat[key], re.I) for key in ("unless_near", "unless_before", "unless_match") if key in pat}
-        for line in lines:
+        for line, line_breaks in zip(lines, breaks):
             for m in regex.finditer(line):
                 if "unless_match" in exceptions and exceptions["unless_match"].search(m.group(0)):
                     continue
                 if "unless_before" in exceptions and exceptions["unless_before"].search(line[: m.start()]):
                     continue
-                if "unless_near" in exceptions and exceptions["unless_near"].search(near_of(line, m.start(), m.end())):
+                if "unless_near" in exceptions and exceptions["unless_near"].search(near_of(line, m.start(), m.end(), line_breaks)):
                     continue
                 found.append((pat["id"], m.group(0)))
     return found
@@ -498,6 +506,12 @@ def read_file(repo, path, ref, token):
     return base64.b64decode(data["content"]).decode()
 
 
+def heads_twin_repo(pull_request, twin):
+    """A pull request whose head is a branch of the twin itself, not of a fork."""
+    repo = pull_request["head"].get("repo") or {}
+    return (repo.get("full_name") or "").lower() == twin.lower()
+
+
 def check_twin(rules, token, checker_path=__file__, rules_path=RULES_FILE):
     """(where they match, []) or (None, the files that differ from the twin's develop)."""
     with open(checker_path) as handle:
@@ -506,7 +520,8 @@ def check_twin(rules, token, checker_path=__file__, rules_path=RULES_FILE):
         rules_text = handle.read()
     twin = rules["twin"]
     heads = [("%s develop" % twin, "develop")]
-    heads += [(pr["html_url"], pr["head"]["sha"]) for pr in api("/repos/%s/pulls?state=open&per_page=100" % twin, token)]
+    heads += [(pr["html_url"], pr["head"]["sha"]) for pr in api("/repos/%s/pulls?state=open&per_page=100" % twin, token)
+              if heads_twin_repo(pr, twin)]
     first = None
     for where, ref in heads:
         try:
